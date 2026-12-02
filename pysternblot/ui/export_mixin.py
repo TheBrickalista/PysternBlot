@@ -11,6 +11,7 @@ import math
 import os
 import re
 import shutil
+import sys
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QGraphicsScene
 from PySide6.QtGui import QPainter, QImage, QImageWriter, QPdfWriter, QPageSize, QFont, QPen
@@ -95,6 +96,52 @@ def _write_scene_svg(scene, rect: QRectF, path: str) -> bool:
     scene.render(painter, QRectF(0, 0, rect.width(), rect.height()), rect)
     painter.end()  # the file is complete on disk once end() returns
     return True
+
+
+class SendRefused(RuntimeError):
+    """Send to Pyblication declined to overwrite the target file."""
+
+
+def _fsync_file(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _fsync_dir(path: Path) -> None:
+    """Persist a rename on POSIX; Windows has no directory fsync."""
+    if sys.platform == "win32":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_scene_pdf_atomic(scene, rect: QRectF, path: Path, may_replace) -> None:
+    """Write the scene as a PDF to path without ever exposing a half-written
+    file: render to ".<name>.part" in the same folder (Pyblication's watcher
+    ignores dot-files and .part files), fsync it, check may_replace(path)
+    once more, os.replace it onto path, then fsync the folder (POSIX).
+    may_replace raises SendRefused if path changed meanwhile. On any failure
+    the temp file is removed and path is left as it was."""
+    tmp = path.parent / f".{path.name}.part"
+    try:
+        if not _write_scene_pdf(scene, rect, str(tmp)):
+            raise OSError(f"Could not write PDF:\n{tmp}")
+        _fsync_file(tmp)
+        may_replace(path)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    _fsync_dir(path.parent)
 
 
 def _nir_channel_path(base_path: str, channel_index: int, wavelength_nm: int | None) -> str:
@@ -369,6 +416,89 @@ class _ExportMixin:
         self._save_project()
 
         QMessageBox.information(self, "Exported", f"Saved PDF:\n{path}\nSHA-256: {sha[:12]}…")
+
+    # ------------------------------------------------------------------
+    # Send to Pyblication (--export-to): the final PDF, written to the path
+    # Pyblication watches for this panel.
+    # ------------------------------------------------------------------
+
+    def _is_previous_export(self, path: Path) -> bool:
+        """True if path is missing, or its SHA-256 is recorded by an
+        export_generated entry of the current project (a previous export of
+        this project). Legacy string entries carry no hash and never match."""
+        if not path.exists():
+            return True
+        digest = sha256_file(str(path))
+        for entry in self.current_project.operation_log:
+            value = entry.new_value
+            if (entry.operation == "export_generated" and isinstance(value, dict)
+                    and value.get("sha256") == digest):
+                return True
+        return False
+
+    def send_to_pyblication(self):
+        """What export_final_pdf does, without the file dialog: the PDF goes
+        to the --export-to path, written atomically, logged as a final_pdf
+        export and followed by a save. Confirmed in the status bar."""
+        export_to = getattr(self, "_export_to", None)
+        if not export_to:
+            return
+        if self._refuse_if_read_only("send it to Pyblication"):
+            return
+        self._flush_gesture()   # export the committed state, after its log entry
+        if not self.current_project:
+            QMessageBox.information(self, "No project", "Create or open a project first.")
+            return
+        if self.current_project.project.id != getattr(self, "_send_project_id", None):
+            QMessageBox.warning(
+                self, "Send to Pyblication",
+                f"Only project {self._send_project_id}, which Pyblication opened, "
+                "can be sent to this panel.",
+            )
+            return
+        path = Path(export_to)
+
+        try:
+            if not self._is_previous_export(path):
+                raise SendRefused(f"{path} exists and wasn't exported from this project; "
+                                  "not overwritten.")
+        except SendRefused as e:
+            QMessageBox.warning(self, "Not sent to Pyblication", str(e))
+            return
+        except OSError as e:
+            QMessageBox.critical(self, "Send error", f"Could not read {path}:\n{e}")
+            return
+
+        scene, rect = self._final_scene_and_rect()
+        if scene is None:
+            return
+        if not self._warn_8bit_export():
+            return
+
+        def may_replace(target: Path) -> None:
+            if not self._is_previous_export(target):
+                raise SendRefused(f"{target} changed while sending; not overwritten.")
+
+        try:
+            _write_scene_pdf_atomic(scene, rect, path, may_replace)
+        except SendRefused as e:
+            QMessageBox.warning(self, "Not sent to Pyblication", str(e))
+            return
+        except OSError as e:
+            QMessageBox.critical(self, "Send error", f"Could not write {path}:\n{e}")
+            return
+
+        try:
+            self._log_export(
+                str(path), fmt="pdf", field="final_pdf",
+                target_id=self.current_project.project.id,
+            )
+        except OSError as e:
+            QMessageBox.critical(self, "Send error", f"Could not verify the sent PDF:\n{e}")
+            return
+        self._save_project()
+
+        self.statusBar().showMessage(f"Sent to Pyblication: {path.name}", 10000)
 
     def export_final_svg(self):
         if self._refuse_if_read_only("export from it"):

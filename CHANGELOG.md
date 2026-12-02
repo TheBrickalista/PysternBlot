@@ -23,6 +23,25 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   the project behind a panel). Without it the app starts as before.
 - **`PYSTERNBLOT_WORKSPACE`** environment variable: use another workspace
   folder instead of `~/.pysternblot`.
+- **Send to Pyblication (`--export-to <path>`).** Started by Pyblication with
+  `--project <id> --export-to <panel>.pdf`, PysternBlot shows a **Send to
+  Pyblication** button, in the toolbar and next to **Export PDF**. The button
+  is enabled while that project is open.
+  - It writes the final PDF to that path, the file Pyblication watches.
+  - The write is atomic (`.<name>.part`, fsync, rename), so the file is never
+    partly written.
+  - It replaces only a previous export of this project, and checks again
+    right before the rename.
+  - It is logged as a `final_pdf` export and the project is saved, as with
+    Export PDF. The status bar confirms it.
+  - It is refused in read-only mode.
+  - An invalid `--export-to` (not absolute, not `.pdf`, folder missing, or
+    without `--project`) is ignored, with one message saying why.
+
+  The plugin's `describe()` gains `open_project_send(project_id,
+  project_path, export_to)`, an optional extension of protocol 1 that
+  launches PysternBlot with `--export-to`. Without the option, nothing
+  changes.
 - **Project format version.** `project.json` now records
   `project.format_version` (currently 1; a project without it is format 0 and
   opens as before, stamped with 1 on its next save, with no log entry). A

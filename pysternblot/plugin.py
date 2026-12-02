@@ -25,7 +25,17 @@ Guarantees:
 * No Qt: this module imports only the standard library and PysternBlot's
   pydantic models and log chain, so Pyblication's headless CLI can load it.
 * Read-only: identify() reads project.json files and hashes files; it never
-  writes to the workspace. open_project() only launches the app.
+  writes to the workspace. open_project() and open_project_send() only
+  launch the app.
+
+Optional extension (not part of protocol 1; Pyblication ignores keys it does
+not know, so PROTOCOL stays 1):
+
+* ``open_project_send(project_id, project_path, export_to)``: launch
+  PysternBlot like ``open_project``, with ``--export-to export_to`` appended.
+  The app then shows "Send to Pyblication", which writes the final PDF to
+  export_to (atomically; it only replaces a previous export of that
+  project), so the file Pyblication watches gets a new version.
 """
 
 from __future__ import annotations
@@ -55,6 +65,7 @@ def describe() -> dict[str, Any]:
         "extensions": [".svg", ".pdf", ".png"],
         "identify": identify,
         "open_project": open_project,
+        "open_project_send": open_project_send,
     }
 
 
@@ -233,21 +244,35 @@ def identify(export_path: str) -> dict[str, Any] | None:
 # -- open_project -------------------------------------------------------------------
 
 
-def _command(project_id: str) -> list[str]:
-    return [sys.executable, "-m", "pysternblot", "--project", project_id]
+def _command(project_id: str, export_to: str | None = None) -> list[str]:
+    cmd = [sys.executable, "-m", "pysternblot", "--project", project_id]
+    if export_to is not None:
+        cmd += ["--export-to", str(export_to)]
+    return cmd
 
 
 def open_project(project_id: str, project_path: str | None) -> None:
     """Launch PysternBlot on the project, as a separate process (no Qt in
     the caller's process). The workspace is the one holding project_path
     (…/projects/<id>/project.json), else the default one."""
+    _launch(_command(project_id), project_path)
+
+
+def open_project_send(project_id: str, project_path: str | None, export_to: str) -> None:
+    """open_project, plus --export-to export_to: the app offers "Send to
+    Pyblication", writing the final PDF to export_to (optional extension,
+    see the module docstring)."""
+    _launch(_command(project_id, export_to), project_path)
+
+
+def _launch(cmd: list[str], project_path: str | None) -> None:
     env = dict(os.environ)
     if project_path:
         p = Path(project_path)
         if p.name == "project.json" and p.parent.parent.name == "projects":
             env[WORKSPACE_ENV] = str(p.parent.parent.parent)
     subprocess.Popen(
-        _command(project_id),
+        cmd,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,

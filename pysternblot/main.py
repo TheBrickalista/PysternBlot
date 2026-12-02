@@ -6,6 +6,7 @@
 # the Free Software Foundation, version 3 of the License.
 
 import sys
+from pathlib import Path
 
 
 def parse_project_arg(argv: list[str]) -> str | None:
@@ -21,6 +22,39 @@ def parse_project_arg(argv: list[str]) -> str | None:
     return None
 
 
+def parse_export_to_arg(argv: list[str]) -> str | None:
+    """The path given with --export-to PATH / --export-to=PATH, or None.
+
+    Used by the Pyblication plugin's open_project_send(): the path of the
+    panel file Pyblication watches. Without it the app starts as before."""
+    for i, arg in enumerate(argv):
+        if arg == "--export-to" and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith("--export-to="):
+            return arg.split("=", 1)[1] or None
+    return None
+
+
+def check_export_to(path: str | None, project_id: str | None) -> tuple[str | None, str | None]:
+    """(path, None) if --export-to can be used, else (None, why it was ignored).
+
+    It needs --project, and must be an absolute path ending in .pdf whose
+    folder exists. Pure (no Qt): the message is shown once a window exists."""
+    if not path:
+        return None, None
+    prefix = "--export-to was ignored, so Send to Pyblication is not available: "
+    if not project_id:
+        return None, prefix + "it only works together with --project."
+    p = Path(path)
+    if not p.is_absolute():
+        return None, prefix + f"the path must be absolute (got {path!r})."
+    if p.suffix.lower() != ".pdf":
+        return None, prefix + f"the path must end in .pdf (got {path!r})."
+    if not p.parent.is_dir():
+        return None, prefix + f"its folder does not exist ({str(p.parent)!r})."
+    return path, None
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
 
@@ -32,10 +66,15 @@ def main(argv=None):
 
     from .app import run
     project_id = parse_project_arg(argv)
+    export_to, export_to_error = check_export_to(parse_export_to_arg(argv), project_id)
+    kwargs = {}
     if project_id:
-        run(project_id=project_id)
-    else:
-        run()
+        kwargs["project_id"] = project_id
+    if export_to:
+        kwargs["export_to"] = export_to
+    if export_to_error:
+        kwargs["export_to_error"] = export_to_error
+    run(**kwargs)
 
 if __name__ == "__main__":
     main()

@@ -170,6 +170,27 @@ tests/                      — an extensive pytest suite covering models, rende
 
 ---
 
+## Using PysternBlot with Pyblication
+
+[Pyblication](https://github.com/TheBrickalista/Pyblication) tracks the figures
+of a manuscript. PysternBlot works with it without depending on it:
+
+- **Recognised exports.** PysternBlot registers a Pyblication plugin, so
+  Pyblication can tell which project produced a panel file, and keeps that
+  project with every version of the panel.
+- **Edit.** Pyblication opens the right project with `--project <id>`.
+- **Send to Pyblication.** When Pyblication starts PysternBlot with
+  `--project <id> --export-to <panel>.pdf`, a **Send to Pyblication** button
+  appears in the toolbar and next to **Export PDF** on the Final Result tab. It
+  writes the final PDF straight to the panel file Pyblication watches, and
+  Pyblication records it as a new panel version. The file is written
+  atomically, and it only replaces a previous export of the same project. The
+  send is logged like any other PDF export.
+
+Launched without these options, PysternBlot works exactly as before.
+
+---
+
 ## Roadmap
 
 Pystern Blot is under active development. Completed phases include the full export system, protein ladder system, NIR fluorescence support (Cytiva Typhoon and LI-COR Odyssey), library archive, project archiving, 8-bit image support, experimental metadata fields, and provenance/security hardening (hash-chained operation log, archive manifest binding, byte-exact source export, saturation detection, resource limits). Upcoming work includes structured figure composition, DNA gel mode, repository/ELN integration, and macOS DMG packaging. See [Roadmap.md](Roadmap.md) for the full plan.

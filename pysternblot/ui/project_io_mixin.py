@@ -298,6 +298,9 @@ class _ProjectIOMixin:
             self.workspace.read_only_ids.discard(previous.project.id)
         self.current_project = project
         self._set_read_only(project, read_only)
+        update_send = getattr(self, "_update_send_state", None)
+        if update_send is not None:
+            update_send()      # Send to Pyblication: only for the --project project
         return True
 
     def _end_editing(self) -> None:

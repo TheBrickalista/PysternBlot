@@ -64,6 +64,37 @@ pysternblot --project <project-id>
 The same option can be used directly. Without `--project`, PysternBlot
 starts as usual, on its Home tab.
 
+## Sending a new panel version
+
+Pyblication can also start PysternBlot with the path of the panel file it
+watches:
+
+```sh
+pysternblot --project <project-id> --export-to /absolute/path/panels/blot.pdf
+```
+
+A **Send to Pyblication** button then appears in the toolbar and next to
+**Export PDF**. It is enabled while that project is open. It writes the final
+PDF, the same file as **Export PDF**, to that path:
+
+- **Atomically:** the PDF is written to `.<name>.part` next to the path,
+  flushed to disk, then renamed over it, so Pyblication never sees a partly
+  written file.
+- **Only over earlier exports of this project:** an existing file whose
+  SHA-256 isn't recorded by this project's own `export_generated` entries is
+  not overwritten. The check runs again just before the rename.
+
+The send is logged as a `final_pdf` export, and the project is saved, as for
+any export. `plugin.identify()` therefore finds the project for the new file.
+
+`--export-to` must be absolute, end in `.pdf`, have an existing folder, and
+come with `--project`. Otherwise PysternBlot starts normally without the
+button and says why.
+
+The plugin offers this launch as `open_project_send(project_id,
+project_path, export_to)` in `describe()`. It is an optional extension of
+plugin protocol 1, which Pyblication may use or ignore.
+
 ## Workspace location
 
 The workspace is `~/.pysternblot`. Set the `PYSTERNBLOT_WORKSPACE`

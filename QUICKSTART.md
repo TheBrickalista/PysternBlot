@@ -278,6 +278,24 @@ Archived projects remain fully intact on disk and can be restored at any time.
 
 ---
 
+## Using PysternBlot with Pyblication
+
+If you manage your manuscript's figures with
+[Pyblication](https://github.com/TheBrickalista/Pyblication):
+
+1. In Pyblication, choose **Edit** on a PysternBlot panel. PysternBlot opens
+   on that panel's project.
+2. Make your changes, then click **Send to Pyblication** (in the toolbar, or
+   next to **Export PDF** on the Final Result tab). The final PDF is written to
+   the panel's file, and Pyblication records it as a new version of the panel.
+   The status bar confirms "Sent to Pyblication".
+
+Send to Pyblication replaces only a file that this project exported before; it
+never overwrites anything else. In read-only mode it is disabled. When
+PysternBlot is opened normally, the button does not appear.
+
+---
+
 ## What gets recorded automatically
 
 Pystern Blot builds a timestamped operation log continuously as you work — no manual steps required:

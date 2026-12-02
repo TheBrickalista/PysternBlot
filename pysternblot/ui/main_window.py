@@ -111,6 +111,9 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.setCentralWidget(central)
         self._read_only_holder = None
         self._read_only_notice_shown = False
+        # Send to Pyblication: set by enable_send_to_pyblication() only.
+        self._send_project_id = None
+        self._export_to = None
         # Edit locks are released on close; atexit covers other exits.
         atexit.register(self.workspace.release_all_locks)
 
@@ -376,6 +379,12 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.export_pdf_btn = QPushButton("Export PDF")
         self.export_pdf_btn.clicked.connect(self.export_final_pdf)
         final_top.addWidget(self.export_pdf_btn)
+
+        # Shown only when launched with --export-to (enable_send_to_pyblication).
+        self.send_to_pyblication_btn = QPushButton("Send to Pyblication")
+        self.send_to_pyblication_btn.clicked.connect(self.send_to_pyblication)
+        self.send_to_pyblication_btn.setVisible(False)
+        final_top.addWidget(self.send_to_pyblication_btn)
 
         self.export_svg_btn = QPushButton("Export SVG")
         self.export_svg_btn.clicked.connect(self.export_final_svg)
@@ -1317,6 +1326,41 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         a_import_lib = QAction("Import Library…", self)
         a_import_lib.triggered.connect(self.import_library)
         tb.addAction(a_import_lib)
+
+        # Shown only when launched with --export-to (enable_send_to_pyblication).
+        self._send_separator = tb.addSeparator()
+        self._send_separator.setVisible(False)
+        self.send_to_pyblication_action = QAction("Send to Pyblication", self)
+        self.send_to_pyblication_action.triggered.connect(self.send_to_pyblication)
+        self.send_to_pyblication_action.setVisible(False)
+        tb.addAction(self.send_to_pyblication_action)
+
+    # ------------------------------------------------------------------
+    # Send to Pyblication (--project ID --export-to PATH)
+    # ------------------------------------------------------------------
+
+    def enable_send_to_pyblication(self, project_id: str, export_to: str) -> None:
+        """Show "Send to Pyblication" (toolbar and Final Result tab), writing
+        the final PDF to export_to. It is enabled only while project_id is the
+        current project: another project opened in this window must never be
+        sent to this panel's file."""
+        self._send_project_id = project_id
+        self._export_to = str(export_to)
+        self._send_separator.setVisible(True)
+        self.send_to_pyblication_action.setVisible(True)
+        self.send_to_pyblication_btn.setVisible(True)
+        self._update_send_state()
+
+    def _update_send_state(self) -> None:
+        if not getattr(self, "_export_to", None):
+            return
+        current = self.current_project.project.id if self.current_project else None
+        enabled = current == self._send_project_id
+        tip = (f"Write the final PDF to {self._export_to}" if enabled
+               else f"Only for project {self._send_project_id}, which Pyblication opened")
+        for widget in (self.send_to_pyblication_action, self.send_to_pyblication_btn):
+            widget.setEnabled(enabled)
+            widget.setToolTip(tip)
 
     def _on_black_value_edited(self):
         try:

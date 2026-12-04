@@ -28,8 +28,11 @@ from .logchain import append_log_entry
 from .migrations import (
     ProjectFormatTooNewError,
     check_supported,
-    migrate_project_dict,
+    flush_canvas_conversion,
+    project_from_dict,
     read_format_version,
+    required_format_version,
+    unrecognized_canvas,
 )
 from .models import PROJECT_FORMAT_VERSION
 from . import project_lock
@@ -37,6 +40,37 @@ from .jsonsafe import dumps_strict
 from .physical_scale import native_crop_size, reconcile_reference_pixel_size
 import datetime, uuid
 from PIL import Image
+
+
+def _utc_now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def project_json_text(project: Project) -> str:
+    """project.json as written to disk (save_project, archive export).
+
+    - A canvas converted on load from the first development format is
+      logged first (migrations.flush_canvas_conversion), so it is never
+      written without its canvas_changed entry.
+    - The format is the lowest that describes the project (2 only with a
+      canvas), so a project without one stays readable by a PysternBlot that
+      knows format 1. In memory the project keeps this app's format, as
+      loading (migrate_project_dict) gives it.
+    - A stored canvas this version does not recognise is written back
+      unchanged at panel.canvas until the user sets or removes the canvas.
+    """
+    flush_canvas_conversion(project, _utc_now_iso())
+    in_memory = project.project.format_version
+    project.project.format_version = required_format_version(project)
+    try:
+        raw_canvas = unrecognized_canvas(project)
+        if raw_canvas is None:
+            return project.model_dump_json(indent=2)
+        data = project.model_dump(mode="json")
+        data["panel"]["canvas"] = raw_canvas
+        return json.dumps(data, indent=2, ensure_ascii=False)
+    finally:
+        project.project.format_version = in_memory
 import tifffile
 
 
@@ -779,8 +813,9 @@ class Workspace:
         on_disk = _on_disk_format_version(path)
         if on_disk is not None and on_disk > PROJECT_FORMAT_VERSION:
             raise ProjectFormatTooNewError(on_disk, path)
-        project.project.format_version = PROJECT_FORMAT_VERSION
-        atomic_write_text(path, project.model_dump_json(indent=2))
+        # project_json_text: the conversion entry, the lowest format, an
+        # unrecognised canvas kept as stored.
+        atomic_write_text(path, project_json_text(project))
         return path
 
     # ------------------------------------------------------------------
@@ -895,8 +930,9 @@ class Workspace:
         raw = json.loads(Path(project_json_path).read_text(encoding="utf-8"))
         # Refuse a newer format before building anything: never half-loaded.
         check_supported(raw, project_json_path)
-        data, _old_version = migrate_project_dict(raw)
-        project = Project.model_validate(data)
+        data = raw
+        # Migrated, panel.canvas repaired (migrations.normalize_canvas).
+        project = project_from_dict(raw)
         # Migrate old projects that pre-date crop_template: seed from first blot's crop w/h.
         if "crop_template" not in data.get("panel", {}) and project.panel.blots:
             first = project.panel.blots[0]
@@ -1077,7 +1113,9 @@ class Workspace:
                 "modified_utc": now,
                 "app_version": app_version,
                 "license": "GPL-3.0-only",
-                "format_version": PROJECT_FORMAT_VERSION,
+                # A new project has no canvas: the lowest format that
+                # describes it (migrations.required_format_version).
+                "format_version": 1,
             },
             "assets": {},
             "marker_sets": [],
@@ -1378,7 +1416,7 @@ class Workspace:
         # manifest hash could describe content that was never actually
         # written.
         project_json_bytes: dict[str, bytes] = {
-            pid: project.model_dump_json(indent=2).encode("utf-8")
+            pid: project_json_text(project).encode("utf-8")
             for pid, project in projects.items()
         }
         project_sha256s = {
@@ -1624,8 +1662,7 @@ class Workspace:
                 try:
                     proj_data = json.loads(raw_bytes.decode("utf-8"))
                     check_supported(proj_data)
-                    proj_data, _old_version = migrate_project_dict(proj_data)
-                    project = Project.model_validate(proj_data)
+                    project = project_from_dict(proj_data)
                 except ProjectFormatTooNewError:
                     result.integrity_errors.append(
                         f"Project {project_id} was saved by a newer PysternBlot "

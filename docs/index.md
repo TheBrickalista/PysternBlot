@@ -33,6 +33,7 @@ concepts/provenance
 concepts/pbarchive-format
 concepts/nir-typhoon
 concepts/pyblication-plugin
+live-link-protocol
 ```
 
 ```{toctree}

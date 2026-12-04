@@ -23,9 +23,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   the project behind a panel). Without it the app starts as before.
 - **`PYSTERNBLOT_WORKSPACE`** environment variable: use another workspace
   folder instead of `~/.pysternblot`.
-- **Send to Pyblication (`--export-to <path>`).** Started by Pyblication with
-  `--project <id> --export-to <panel>.pdf`, PysternBlot shows a **Send to
-  Pyblication** button, in the toolbar and next to **Export PDF**. The button
+- **Keep this version (`--export-to <path>`).** Started by Pyblication with
+  `--project <id> --export-to <panel>.pdf`, PysternBlot shows a **Keep this
+  version** button, in the toolbar and next to **Export PDF**. The button
   is enabled while that project is open.
   - It writes the final PDF to that path, the file Pyblication watches.
   - The write is atomic (`.<name>.part`, fsync, rename), so the file is never
@@ -33,18 +33,118 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   - It replaces only a previous export of this project, and checks again
     right before the rename.
   - It is logged as a `final_pdf` export and the project is saved, as with
-    Export PDF. The status bar confirms it.
+    Export PDF. The status bar confirms it, and "Kept HH:MM:SS · name · sha…"
+    stays there until the next Keep.
   - It is refused in read-only mode.
   - An invalid `--export-to` (not absolute, not `.pdf`, folder missing, or
     without `--project`) is ignored, with one message saying why.
 
   The plugin's `describe()` gains `open_project_send(project_id,
-  project_path, export_to)`, an optional extension of protocol 1 that
-  launches PysternBlot with `--export-to`. Without the option, nothing
-  changes.
+  project_path, export_to, provenance=None)`, an optional extension of
+  protocol 1 that launches PysternBlot with `--export-to`. Without the
+  option, nothing changes. (The button was called **Send to Pyblication**
+  during development. The old names stay as aliases.)
+- **Live link with Pyblication (`--preview-to <file> --link <name>`,
+  optional `--canvas <json>`).** The plugin's `open_project_live` (announced
+  as `describe()["live_link"] == 1`; plugin protocol still 1) starts
+  PysternBlot with:
+  - **A live preview.** The panel is rewritten to the preview file 500 ms
+    after the last change: the same figure and writer as Keep, written
+    atomically, and not recorded in the project. A first preview is written
+    at launch, and one after a canvas change or a handle release. A preview
+    is skipped when the figure's inputs have not changed. It is only for that
+    project and never in read-only mode.
+  - **A local socket** (one client, user-only access, newline-separated JSON,
+    64 KiB lines): `ping`, `status`, `keep` (the same action as the button,
+    replying with the file's path, SHA-256, size, and the canvas and panel the
+    export recorded), and the events `closing` and `read_only`. A `keep` that
+    meets the 8-bit warning raises the window and replies once you have
+    answered. If Pyblication disconnects, PysternBlot stays open, the preview
+    stops, and Keep still works.
+  - **`--canvas`.** If the requested canvas differs from the project's,
+    PysternBlot asks once whether to use it. The change is logged. A request
+    it cannot apply is reported in the status bar and in the replies.
+
+  Options that are ignored are explained in one dialog and on stderr. See
+  "Live link protocol" in the docs. Without these options, nothing changes.
+- **Every Legend tab edit is logged.** The mode, the row counts, and each
+  committed change to a row are now recorded in the operation log, with
+  their values before and after. A text edit counts as committed on Return,
+  on picking a suggestion, or on leaving the field; typing alone is not
+  recorded. A row's font size is recorded once per adjustment of the spin box.
+  Before, these edits were saved without a log entry.
+- **Canvas: the panel at its final size, on a reference page.** A new
+  **Canvas…** button on the Figure tab sets two sizes:
+  - the **page**: a journal page from a preset (57 presets from 20
+    publishers, the same list as Pycrograph: its width and maximum height)
+    or a custom size. It is a reference only and is never exported;
+  - the **panel**: the space the blot block takes in the final figure, at
+    the page's top-left. Its width is the full page width, one of the same
+    publisher's preset widths, or typed. Its height fits the content
+    (default) or is fixed. A new canvas starts at the publisher's narrowest
+    width (Nature: 89 mm), or the full page width for a custom page.
+
+  With a canvas:
+  - the panel is laid out in points: text and lines at true size (text at
+    its style size, borders and markers 0.5 pt, the highlighted marker
+    1 pt), and every blot image scaled by one factor to the panel's width
+    (or to fit width and height when the height is fixed). Crops keep their
+    relative scales and are never resampled;
+  - the Figure tab shows the page as a white sheet with the panel outlined
+    at its top-left, the rest of the page lightly shaded, and dashed guides
+    at the publisher's other widths (e.g. 89, 120 and 136 mm on a 183 mm
+    Nature page), so the panel's share of the final figure is visible. Fit
+    shows the whole page. A status line gives the page, the panel and the
+    lowest image resolution, e.g. "Nature double column 183 × 170 mm ·
+    panel 89 × 47.3 mm (fit) · images at 310 ppi or more";
+  - drag handles on the panel's right edge (and bottom edge when its height
+    is fixed) resize it in 0.5 mm steps. Only the outline follows the
+    mouse; on release the panel is laid out again, as one logged change;
+  - warnings, with stable codes: images below the preset's ppi (300 for a
+    custom page, `low_ppi`); the panel taller than the page or the preset's
+    maximum height (`too_tall`) or wider than the page (`too_wide`); labels
+    and gaps alone too large for the panel (`content_overflow`); text
+    outside the preset's range (`font_out_of_range`); and lines thinner than
+    its minimum (`line_too_thin`). A custom page has no journal rules;
+  - exports contain the panel only, at exactly its size (its computed
+    height in fit mode). The PDF page (MediaBox, and the TrimBox Qt writes)
+    is set to the exact size; if the file cannot be patched exactly, the
+    export is refused and nothing is written. The SVG declares its size in
+    mm. The PNG is rendered at the preset's dpi (300 for a custom page),
+    with the dpi recorded in the file. Send to Pyblication writes the same
+    exact panel; Pyblication decides where it goes in the final figure;
+  - each canvas export's `export_generated` entry also records the page
+    (preset, size), the panel (width, height, height mode, computed
+    height), the image scale, each image's native size and effective ppi,
+    the active warnings (`{code, message}`) and, for PNG, the dpi. The
+    integrity reports show them;
+  - the dialog offers **Use the preset's font size for all text** (off by
+    default). It changes the style, kDa label, protein label and legend row
+    sizes, one logged entry per changed field.
+
+  A canvas change (dialog or drag) is one `canvas_changed` log entry
+  (old → new) followed by a save; there is no undo for it yet. A preset's
+  rules are stored with the canvas, so a later update of the preset list
+  never changes an existing canvas. Resizing the panel keeps the preset's
+  rules; a custom page drops them. The legend-zone export and the annotated
+  context TIFF stay in pixels. Without a canvas, the figure is laid out as
+  before (see the font fix below).
+
+  A canvas saved by an early development build loads too. The first
+  build's single page size becomes a fixed panel of the same size (on the
+  preset's page), so exports keep their size; the conversion is logged once
+  (`canvas_changed`, "Canvas converted from the first dev format") when the
+  project is next saved or changed. A canvas of any other shape this version
+  doesn't recognise never stops the project from loading: the figure is
+  shown without a canvas, a warning says so (once each time the project is
+  opened, and in the status line), the stored value is kept unchanged in
+  `project.json` until you set or remove the canvas, and each export made
+  meanwhile records it as `canvas_unrecognized`.
 - **Project format version.** `project.json` now records
-  `project.format_version` (currently 1; a project without it is format 0 and
-  opens as before, stamped with 1 on its next save, with no log entry). A
+  `project.format_version` (a project without it is format 0 and opens as
+  before, stamped on its next save, with no log entry). Format 2 adds the
+  canvas. A project is written at the lowest format that holds it: 1 without
+  a canvas, so an older PysternBlot still opens it, and 2 with one. A
   project saved by a newer PysternBlot in a format this version doesn't know
   is refused with a message asking you to update. It is never partly loaded or
   saved over, it is listed in the library as "needs a newer PysternBlot", and
@@ -80,6 +180,28 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `viewBox` was not.
 
 ### Fixed
+- **Update check without certifi.** certifi is a declared dependency, but
+  run in an environment installed without it, the update check reported a
+  certificate problem ("No module named 'certifi'"). It now uses the system
+  trust store instead; a certificate failure there is still reported.
+- **Text prints at its point size on every platform, and fractional sizes
+  are kept.** Qt converted point sizes to scene units with the screen's
+  logical DPI, so a 9 pt label was drawn at 9 units on macOS (72 dpi) but at
+  12 units on Windows and Linux (96 dpi), and sizes such as 8.5 pt were
+  truncated to 8. Text of N pt is now N units, whatever the platform, which
+  is what macOS drew for whole sizes. This applies to every project, with or
+  without a canvas. What changes in output without a canvas:
+  - on Windows and Linux, text is smaller (three quarters of its former size
+    at 96 dpi), and the layout around it is tighter: the figure on the
+    Figure tab and its PNG, PDF and SVG exports; the Original Image tab; the
+    annotated context TIFF; and the legend-zone PNG;
+  - on every platform, including macOS, a fractional size (legend rows,
+    labels) is drawn at its exact size instead of the whole size below it
+    (8.5 pt was 8), in the same places;
+  - on macOS, with whole sizes, the layout and every export are unchanged.
+
+  PDF text stays live, with embedded TrueType fonts that can be selected
+  and copied.
 - **PDF export: page sized to the figure; images embedded losslessly at native
   resolution.** The page was A4, with the figure scaled to fit inside a margin,
   and blots were JPEG-encoded. The page is now the figure's own bounds (whole

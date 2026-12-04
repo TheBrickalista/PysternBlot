@@ -309,8 +309,10 @@ class TestScopedRefresh:
         win.pending_overlay_ladder_kda = kda
         win._assign_pending_overlay_ladder_band(20.0)
 
+        from pysternblot.render import effective_pt   # the size the label prints at, in pt
+
         def view_label_sizes():
-            return {t.font().pointSize() for t in win.prov_view.scene().items()
+            return {effective_pt(t) for t in win.prov_view.scene().items()
                     if hasattr(t, "toPlainText") and t.toPlainText().endswith(" kDa")}
 
         start = int(win.current_project.panel.style.kda_label_font_size_pt)

@@ -12,23 +12,30 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QGraphicsScene
-from PySide6.QtGui import QPainter, QImage, QImageWriter, QPdfWriter, QPageSize, QFont, QPen
+from PySide6.QtGui import QPainter, QImage, QImageWriter, QPdfWriter, QPageSize, QPen
 from PySide6.QtCore import Qt, QMarginsF, QRectF, QRect, QSize, QSizeF
 from PySide6.QtSvg import QSvgGenerator
 
 from pathlib import Path
 
+from ..canvas import MM_PER_INCH, PT_PER_INCH, page_record, panel_record, raster_dpi
+from ..migrations import unrecognized_canvas
 from ..image_utils import get_bit_depth
 from ..render import (
-    build_panel_scene,
+    PanelRender,
+    add_text,
+    build_panel,
     build_provenance_scene,
     default_legend_zone,
     draw_legend_into_scene,
     _load_rotated_display_pixmap,
     _band_visible_on_channel,
     _marker_channel_key,
+    text_size,
 )
 from ..integrity import (
     build_integrity_report,
@@ -41,11 +48,20 @@ from ..physical_scale import native_crop_size
 from ..storage import sha256_file
 
 
-# Final-figure PDF and SVG share one size: the scene rect, 1 scene unit = 1 pt
-# (QSvgGenerator's 72 dpi), rounded up to whole points because Qt writes the
-# PDF /MediaBox in whole points. The scene is drawn 1:1 at the origin, so any
-# slack (< 1 pt) is white at the right / bottom; nothing is stretched.
-_PDF_RESOLUTION = 300   # device units of the PDF painter; vectors and images do not depend on it
+# Final-figure PDF and SVG share one size, 1 scene unit = 1 pt (QSvgGenerator's
+# 72 dpi):
+#   - without a canvas, the scene rect rounded up to whole points, because Qt
+#     writes the PDF /MediaBox in whole points. The scene is drawn 1:1 at the
+#     origin, so any slack (< 1 pt) is white at the right / bottom; nothing is
+#     stretched;
+#   - with a canvas, exactly the canvas panel (fractional points): Qt's whole-
+#     point page is cut down by rewriting its /MediaBox (_exact_media_box).
+# _PDF_RESOLUTION is the PDF painter's device resolution. Images and normal
+# pens do not depend on it, but cosmetic pens (the figure without a canvas)
+# are measured in its device units: a 1 px cosmetic border prints at
+# 72 / 300 = 0.24 pt, and the 5 / 8 px marker pens at 1.2 / 1.92 pt. A canvas
+# figure uses pens of a true width in pt instead (render.TRUE_SIZE).
+_PDF_RESOLUTION = 300
 
 
 def _figure_size_pt(rect: QRectF) -> tuple[int, int]:
@@ -77,6 +93,99 @@ def _write_scene_pdf(scene, rect: QRectF, path: str) -> bool:
     return True
 
 
+class PdfPageBoxError(RuntimeError):
+    """The PDF's page box could not be set to the exact canvas size."""
+
+
+def _box_re(name: bytes) -> re.Pattern:
+    num = rb"([-\d.]+)"
+    return re.compile(b"/" + name + rb"\s*\[\s*" + num + rb"\s+" + num + rb"\s+" + num + rb"\s+" + num + rb"\s*\]")
+
+
+_MEDIA_BOX_RE = _box_re(b"MediaBox")
+_TRIM_BOX_RE = _box_re(b"TrimBox")
+_REFUSED_PAGE_BOXES = (b"/CropBox", b"/BleedBox", b"/ArtBox")
+
+
+def _box_values(match: re.Match) -> tuple[float, ...]:
+    return tuple(float(v) for v in match.groups())
+
+
+def _exact_media_box(pdf: bytes, w_pt: float, h_pt: float) -> bytes:
+    """pdf with its page box set to [0 0 w_pt h_pt], at the same byte length
+    (padded with spaces), so the cross-reference offsets stay valid.
+
+    Qt writes the page box in whole points; the page is drawn at
+    ceil(w) x ceil(h) with the content at its top-left corner, and this
+    cuts it to the exact size. Qt writes a /MediaBox and a /TrimBox equal to
+    it; both are rewritten, so they keep agreeing. Raises PdfPageBoxError,
+    returning nothing (so nothing partly patched is ever written), if the
+    file has not exactly one /MediaBox, has more than one /TrimBox or one
+    that differs from the /MediaBox, has a /CropBox, /BleedBox or /ArtBox,
+    or if an exact box would not fit in place of Qt's."""
+    media = list(_MEDIA_BOX_RE.finditer(pdf))
+    if len(media) != 1 or pdf.count(b"/MediaBox") != 1:
+        raise PdfPageBoxError(f"Expected exactly one /MediaBox in the PDF, found {pdf.count(b'/MediaBox')}.")
+    refused = [b.decode() for b in _REFUSED_PAGE_BOXES if b in pdf]
+    if refused:
+        raise PdfPageBoxError(f"Unexpected page boxes in the PDF: {', '.join(refused)}.")
+    trim = list(_TRIM_BOX_RE.finditer(pdf))
+    if len(trim) != pdf.count(b"/TrimBox") or len(trim) > 1:
+        raise PdfPageBoxError(f"Expected at most one /TrimBox in the PDF, found {pdf.count(b'/TrimBox')}.")
+    if trim and _box_values(trim[0]) != _box_values(media[0]):
+        raise PdfPageBoxError("The PDF's /TrimBox differs from its /MediaBox.")
+
+    patched = pdf
+    # Right to left, so earlier offsets stay valid while patching.
+    for match, name in sorted([(media[0], b"MediaBox")] + [(t, b"TrimBox") for t in trim],
+                              key=lambda mn: mn[0].start(), reverse=True):
+        new = b"/%s [0 0 %.6f %.6f]" % (name, w_pt, h_pt)
+        old_len = match.end() - match.start()
+        if len(new) > old_len:
+            raise PdfPageBoxError("The exact page box does not fit in place of Qt's.")
+        new = new[:-1] + b" " * (old_len - len(new)) + b"]"
+        patched = patched[:match.start()] + new + patched[match.end():]
+    return patched
+
+
+def _write_canvas_pdf(scene, box: QRectF, path: str) -> bool:
+    """Write the canvas panel box (scene coordinates, pt) to a one-page PDF
+    of exactly its size: rendered by Qt on a page of whole points with the
+    content at the top-left, then the /MediaBox rewritten in memory and the
+    file written once, through a temp file in the same folder. False if the
+    file cannot be opened for writing; PdfPageBoxError if the page box
+    cannot be set (nothing is written then)."""
+    w_pt, h_pt = box.width(), box.height()
+    page_w, page_h = math.ceil(w_pt - 1e-9), math.ceil(h_pt - 1e-9)
+    target = Path(path)
+    tmp = target.parent / f".{target.name}.canvas.part"
+    try:
+        writer = QPdfWriter(str(tmp))
+        writer.setPageSize(QPageSize(QSizeF(page_w, page_h), QPageSize.Point, "", QPageSize.ExactMatch))
+        writer.setPageMargins(QMarginsF(0, 0, 0, 0))
+        writer.setResolution(_PDF_RESOLUTION)
+        painter = QPainter(writer)
+        if not painter.isActive():
+            return False
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
+                               | QPainter.LosslessImageRendering)
+        painter.scale(_PDF_RESOLUTION / 72.0, _PDF_RESOLUTION / 72.0)   # 1 scene unit = 1 pt
+        # PDF y runs up from the page's bottom: put the content against the
+        # top of the whole-point page, which is the top of the exact box.
+        painter.translate(0.0, page_h - h_pt)
+        scene.render(painter, QRectF(0, 0, w_pt, h_pt), box)
+        painter.end()
+        data = _exact_media_box(tmp.read_bytes(), w_pt, h_pt)
+        tmp.write_bytes(data)
+        os.replace(tmp, target)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return True
+
+
 def _write_scene_svg(scene, rect: QRectF, path: str) -> bool:
     """Write the scene's rect to an SVG of the same physical size as the PDF
     (width/height in mm = points x 25.4 / 72, viewBox in points)."""
@@ -98,12 +207,99 @@ def _write_scene_svg(scene, rect: QRectF, path: str) -> bool:
     return True
 
 
-class SendRefused(RuntimeError):
-    """Send to Pyblication declined to overwrite the target file."""
+# The SVG of a canvas declares its size in mm through QSvgGenerator's integer
+# size / resolution: 1/100 pt steps (7200 dpi) keep it within 0.004 mm.
+_SVG_CANVAS_STEPS_PER_PT = 100
+
+
+def _write_canvas_svg(scene, box: QRectF, path: str) -> bool:
+    """Write the canvas panel box to an SVG whose width / height are its
+    size in mm (viewBox in pt, fractional)."""
+    w_pt, h_pt = box.width(), box.height()
+    generator = QSvgGenerator()
+    generator.setFileName(path)
+    generator.setSize(QSize(round(w_pt * _SVG_CANVAS_STEPS_PER_PT),
+                            round(h_pt * _SVG_CANVAS_STEPS_PER_PT)))
+    generator.setResolution(int(72 * _SVG_CANVAS_STEPS_PER_PT))
+    generator.setViewBox(QRectF(0, 0, w_pt, h_pt))
+    generator.setTitle("Pystern Blot Final Result")
+    generator.setDescription("Exported from Pystern Blot")
+    painter = QPainter(generator)
+    if not painter.isActive():
+        return False
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.TextAntialiasing, True)
+    scene.render(painter, QRectF(0, 0, w_pt, h_pt), box)
+    painter.end()
+    return True
+
+
+def _canvas_png_image(scene, box: QRectF, dpi: int) -> QImage:
+    """The canvas panel box as an image of box x dpi pixels (white background),
+    with its resolution recorded, so it opens at the canvas size."""
+    w_px = max(1, round(box.width() / PT_PER_INCH * dpi))
+    h_px = max(1, round(box.height() / PT_PER_INCH * dpi))
+    img = QImage(w_px, h_px, QImage.Format_ARGB32)
+    img.fill(Qt.white)
+    dots_per_meter = round(dpi / MM_PER_INCH * 1000.0)
+    img.setDotsPerMeterX(dots_per_meter)
+    img.setDotsPerMeterY(dots_per_meter)
+    painter = QPainter(img)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.TextAntialiasing, True)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    scene.render(painter, QRectF(0, 0, w_px, h_px), box)
+    painter.end()
+    return img
+
+
+def canvas_provenance(panel: PanelRender, *, png_dpi: int | None = None) -> dict:
+    """What a canvas export adds to its export_generated entry's new_value:
+    the page (preset, size: the reference), the panel (set width and height,
+    height mode, the height exported at), the image scale s, each image's
+    effective resolution and the active warnings ({code, message},
+    canvas.WARNING_CODES)."""
+    extra = {
+        "canvas": page_record(panel.canvas),
+        "panel": panel_record(panel.canvas, panel.panel_height_mm),
+        "scale": round(float(panel.scale), 6),
+        "images": [im.record() for im in panel.images],
+        "warnings": [w.as_dict() for w in panel.warnings],
+    }
+    if png_dpi is not None:
+        extra["png_dpi"] = int(png_dpi)
+    return extra
+
+
+class KeepRefused(RuntimeError):
+    """Keep this version declined to overwrite the target file."""
+
+
+# Kept for compatibility: the name from when the action was "Send to Pyblication".
+SendRefused = KeepRefused
+
+
+@dataclass
+class KeepResult:
+    """The outcome of Keep this version. ok: the file was written, logged
+    (export_generated with its sha256) and the project saved. Otherwise
+    reason is one of live_link.KEEP_REASONS and detail says why. canvas and
+    panel: as in the export_generated entry (None without a canvas)."""
+    ok: bool
+    reason: str | None = None
+    detail: str = ""
+    path: str | None = None
+    sha256: str | None = None
+    size: int | None = None
+    canvas: dict | None = None
+    panel: dict | None = None
 
 
 def _fsync_file(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
+    """Flush a written file to disk (export and live preview). Opened
+    read-write: on Windows, fsync (_commit) needs a handle with write access;
+    a read-only one fails or does nothing."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
     try:
         os.fsync(fd)
     finally:
@@ -121,16 +317,20 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def _write_scene_pdf_atomic(scene, rect: QRectF, path: Path, may_replace) -> None:
+def _write_scene_pdf_atomic(scene, rect: QRectF, path: Path, may_replace, *,
+                            exact_page: bool = False) -> None:
     """Write the scene as a PDF to path without ever exposing a half-written
     file: render to ".<name>.part" in the same folder (Pyblication's watcher
     ignores dot-files and .part files), fsync it, check may_replace(path)
     once more, os.replace it onto path, then fsync the folder (POSIX).
-    may_replace raises SendRefused if path changed meanwhile. On any failure
-    the temp file is removed and path is left as it was."""
+    may_replace raises KeepRefused if path changed meanwhile. On any failure
+    the temp file is removed and path is left as it was. exact_page: rect is
+    a canvas panel, written at its exact size (_write_canvas_pdf)."""
     tmp = path.parent / f".{path.name}.part"
     try:
-        if not _write_scene_pdf(scene, rect, str(tmp)):
+        written = (_write_canvas_pdf(scene, rect, str(tmp)) if exact_page
+                   else _write_scene_pdf(scene, rect, str(tmp)))
+        if not written:
             raise OSError(f"Could not write PDF:\n{tmp}")
         _fsync_file(tmp)
         may_replace(path)
@@ -251,6 +451,12 @@ class _ExportMixin:
         """Show pre-export warning if any blot is from an 8-bit source. Returns True to proceed."""
         if not self._has_8bit_blots():
             return True
+        msg, proceed_btn = self._make_8bit_box()
+        msg.exec()
+        return msg.clickedButton() is proceed_btn
+
+    def _make_8bit_box(self):
+        """(the 8-bit warning box, its Proceed button)."""
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Warning)
         msg.setWindowTitle("8-bit source images detected")
@@ -264,36 +470,55 @@ class _ExportMixin:
         )
         proceed_btn = msg.addButton("Proceed with export", QMessageBox.AcceptRole)
         msg.addButton("Cancel", QMessageBox.RejectRole)
-        msg.exec()
-        return msg.clickedButton() is proceed_btn
+        return msg, proceed_btn
 
-    def _final_scene_and_rect(self):
+    def _final_panel(self) -> PanelRender | None:
+        """The final figure, laid out for export (render.build_panel), or
+        None after saying why. The rect it is exported at is
+        panel.export_rect: the canvas page, else the items' bounds."""
+        panel, problem = self._build_final_panel()
+        if problem is not None:
+            kind, title, text = problem
+            getattr(QMessageBox, kind)(self, title, text)
+        return panel
+
+    def _build_final_panel(self):
+        """(panel, None), or (None, (QMessageBox kind, title, text)): what
+        _final_panel does, without showing anything."""
         if not self.current_project:
-            QMessageBox.information(self, "No project", "Create or open a project first.")
-            return None, None
+            return None, ("information", "No project", "Create or open a project first.")
 
-        # build_panel_scene reads the cached preview_crop_*.tif files and does
-        # not regenerate them. Rebuild every blot's crops from the model first,
+        # build_panel reads the cached preview_crop_*.tif files and does not
+        # regenerate them. Rebuild every blot's crops from the model first,
         # so an export never contains a stale cache, whatever the on-screen
         # refresh scope was. This is the only output path that reads those
         # caches (the legend-zone export renders from the full original).
         self._regenerate_crop_previews(self.current_project.panel.blots)
-        scene = build_panel_scene(self.current_project, self.workspace.root)
-        if scene is None:
-            QMessageBox.critical(self, "Export error", "Could not build final result scene.")
-            return None, None
+        panel = build_panel(self.current_project, self.workspace.root)
+        if panel is None or panel.scene is None:
+            return None, ("critical", "Export error", "Could not build final result scene.")
 
-        rect = scene.itemsBoundingRect()
-        if not rect.isValid() or rect.isNull():
-            QMessageBox.critical(self, "Export error", "Final result scene is empty.")
-            return None, None
+        rect = panel.export_rect
+        if not rect.isValid() or rect.isNull() or panel.scene.itemsBoundingRect().isNull():
+            return None, ("critical", "Export error", "Final result scene is empty.")
 
-        return scene, rect
+        return panel, None
+
+    def _final_scene_and_rect(self):
+        """(scene, rect) of _final_panel(), or (None, None)."""
+        panel = self._final_panel()
+        if panel is None:
+            return None, None
+        return panel.scene, panel.export_rect
 
     def _log_export(self, path: str, *, fmt: str, field: str,
-                    target_id: str | None, asset_sha256: str | None = None) -> str:
+                    target_id: str | None, asset_sha256: str | None = None,
+                    extra: dict | None = None) -> str:
         """Hash the file just written to *path*, log export_generated with
-        new_value={"path", "format", "sha256", "size_bytes"}, return the sha256.
+        new_value={"path", "format", "sha256", "size_bytes"} (plus `extra`,
+        the canvas provenance of a canvas export, and canvas_unrecognized
+        while a stored canvas this version does not recognise is kept),
+        return the sha256.
 
         Raises OSError (FileNotFoundError if the file is not there) without
         logging anything: an export is never recorded without its hash.
@@ -302,6 +527,13 @@ class _ExportMixin:
             raise FileNotFoundError(f"Exported file not found after writing:\n{path}")
         sha = sha256_file(str(path))
         size_bytes = os.path.getsize(path)
+        new_value = {"path": str(path), "format": fmt, "sha256": sha, "size_bytes": size_bytes}
+        if extra:
+            new_value.update(extra)
+        raw_canvas = unrecognized_canvas(self.current_project) if self.current_project else None
+        if raw_canvas is not None:
+            # Made without the stored canvas this version does not recognise.
+            new_value["canvas_unrecognized"] = raw_canvas
         self.log_operation(
             "export_generated",
             target_type="export",
@@ -309,7 +541,7 @@ class _ExportMixin:
             asset_sha256=asset_sha256,
             field=field,
             old_value=None,
-            new_value={"path": str(path), "format": fmt, "sha256": sha, "size_bytes": size_bytes},
+            new_value=new_value,
         )
         return sha
 
@@ -317,9 +549,10 @@ class _ExportMixin:
         if self._refuse_if_read_only("export from it"):
             return
         self._flush_gesture()   # export the committed state, after its log entry
-        scene, rect = self._final_scene_and_rect()
-        if scene is None:
+        panel = self._final_panel()
+        if panel is None:
             return
+        scene, rect = panel.scene, panel.export_rect
 
         if not self._warn_8bit_export():
             return
@@ -336,30 +569,37 @@ class _ExportMixin:
         if not path.lower().endswith(".png"):
             path += ".png"
 
-        margin = 20
-        scale = 2.0  # higher resolution export
+        extra = None
+        if panel.canvas is not None:
+            # The canvas page at its preset's dpi (canvas.raster_dpi).
+            dpi = raster_dpi(panel.canvas)
+            img = _canvas_png_image(scene, rect, dpi)
+            extra = canvas_provenance(panel, png_dpi=dpi)
+        else:
+            margin = 20
+            scale = 2.0  # higher resolution export
 
-        img = QImage(
-            int((rect.width() + 2 * margin) * scale),
-            int((rect.height() + 2 * margin) * scale),
-            QImage.Format_ARGB32
-        )
-        img.fill(Qt.white)
+            img = QImage(
+                int((rect.width() + 2 * margin) * scale),
+                int((rect.height() + 2 * margin) * scale),
+                QImage.Format_ARGB32
+            )
+            img.fill(Qt.white)
 
-        painter = QPainter(img)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.TextAntialiasing, True)
-        painter.scale(scale, scale)
+            painter = QPainter(img)
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setRenderHint(QPainter.TextAntialiasing, True)
+            painter.scale(scale, scale)
 
-        target = QRectF(
-            margin,
-            margin,
-            rect.width(),
-            rect.height()
-        )
+            target = QRectF(
+                margin,
+                margin,
+                rect.width(),
+                rect.height()
+            )
 
-        scene.render(painter, target, rect)
-        painter.end()
+            scene.render(painter, target, rect)
+            painter.end()
 
         if not img.save(path):
             QMessageBox.critical(self, "Export error", "Could not save PNG.")
@@ -369,6 +609,7 @@ class _ExportMixin:
             sha = self._log_export(
                 path, fmt="png", field="final_png",
                 target_id=self.current_project.project.id if self.current_project else None,
+                extra=extra,
             )
         except OSError as e:
             QMessageBox.critical(self, "Export error", f"Could not verify the exported PNG:\n{e}")
@@ -382,9 +623,10 @@ class _ExportMixin:
         if self._refuse_if_read_only("export from it"):
             return
         self._flush_gesture()   # export the committed state, after its log entry
-        scene, rect = self._final_scene_and_rect()
-        if scene is None:
+        panel = self._final_panel()
+        if panel is None:
             return
+        scene, rect = panel.scene, panel.export_rect
 
         if not self._warn_8bit_export():
             return
@@ -401,7 +643,17 @@ class _ExportMixin:
         if not path.lower().endswith(".pdf"):
             path += ".pdf"
 
-        if not _write_scene_pdf(scene, rect, path):
+        extra = None
+        try:
+            if panel.canvas is not None:
+                written = _write_canvas_pdf(scene, rect, path)
+                extra = canvas_provenance(panel)
+            else:
+                written = _write_scene_pdf(scene, rect, path)
+        except (OSError, PdfPageBoxError) as e:
+            QMessageBox.critical(self, "Export error", f"Could not write PDF:\n{path}\n{e}")
+            return
+        if not written:
             QMessageBox.critical(self, "Export error", f"Could not write PDF:\n{path}")
             return
 
@@ -409,6 +661,7 @@ class _ExportMixin:
             sha = self._log_export(
                 path, fmt="pdf", field="final_pdf",
                 target_id=self.current_project.project.id if self.current_project else None,
+                extra=extra,
             )
         except OSError as e:
             QMessageBox.critical(self, "Export error", f"Could not verify the exported PDF:\n{e}")
@@ -418,8 +671,10 @@ class _ExportMixin:
         QMessageBox.information(self, "Exported", f"Saved PDF:\n{path}\nSHA-256: {sha[:12]}…")
 
     # ------------------------------------------------------------------
-    # Send to Pyblication (--export-to): the final PDF, written to the path
-    # Pyblication watches for this panel.
+    # Keep this version (--export-to): the final PDF, written to the path
+    # Pyblication watches for this panel. From the button and toolbar
+    # (interactive: dialogs as for an export) or from the live link
+    # (ui/live_link.py: no dialog but the 8-bit question, a reply instead).
     # ------------------------------------------------------------------
 
     def _is_previous_export(self, path: Path) -> bool:
@@ -436,77 +691,212 @@ class _ExportMixin:
                 return True
         return False
 
+    def keep_this_version(self):
+        """The Keep this version button and toolbar action."""
+        self.keep_version(interactive=True)
+
+    # Kept for compatibility: the action was "Send to Pyblication".
     def send_to_pyblication(self):
+        self.keep_this_version()
+
+    def keep_version(self, *, interactive: bool = True, on_done=None) -> KeepResult | None:
         """What export_final_pdf does, without the file dialog: the PDF goes
-        to the --export-to path, written atomically, logged as a final_pdf
-        export and followed by a save. Confirmed in the status bar."""
-        export_to = getattr(self, "_export_to", None)
-        if not export_to:
-            return
-        if self._refuse_if_read_only("send it to Pyblication"):
-            return
-        self._flush_gesture()   # export the committed state, after its log entry
-        if not self.current_project:
-            QMessageBox.information(self, "No project", "Create or open a project first.")
-            return
-        if self.current_project.project.id != getattr(self, "_send_project_id", None):
-            QMessageBox.warning(
-                self, "Send to Pyblication",
-                f"Only project {self._send_project_id}, which Pyblication opened, "
-                "can be sent to this panel.",
-            )
-            return
-        path = Path(export_to)
+        to the --export-to path, written atomically (only over a previous
+        export of this project), logged as a final_pdf export and followed
+        by a save. Confirmed in the status bar, where the last Keep stays.
+
+        interactive (the button): refusals and errors are shown in dialogs,
+        as for an export, and the 8-bit warning waits (exec). Otherwise (a
+        keep request on the live link) nothing is shown but the 8-bit
+        warning, opened without blocking after raising the window; failures
+        go to the status bar. on_done(KeepResult) is called once, when the
+        Keep has finished; the result is also returned when that happens
+        before keep_version returns (always, when interactive), else None.
+        Without --export-to, an interactive call does nothing at all."""
+        if not getattr(self, "_export_to", None):
+            result = KeepResult(False, "error", "Keep this version is not available "
+                                "(PysternBlot was not opened with --export-to).")
+            if not interactive and on_done is not None:
+                on_done(result)
+            return None if interactive else result
+        if getattr(self, "_keeping", False):
+            result = KeepResult(False, "busy", "A Keep is already in progress.")
+            if on_done is not None:
+                on_done(result)
+            return result
+        self._keeping = True
+        state = {"result": None}
+
+        def finish(result: KeepResult) -> KeepResult:
+            self._keeping = False
+            state["result"] = result
+            if not interactive and not result.ok and result.reason != "cancelled":
+                self.statusBar().showMessage(
+                    f"Keep this version (requested by Pyblication) failed: {result.detail}", 15000)
+            if on_done is not None:
+                on_done(result)
+            return result
 
         try:
-            if not self._is_previous_export(path):
-                raise SendRefused(f"{path} exists and wasn't exported from this project; "
-                                  "not overwritten.")
-        except SendRefused as e:
-            QMessageBox.warning(self, "Not sent to Pyblication", str(e))
-            return
-        except OSError as e:
-            QMessageBox.critical(self, "Send error", f"Could not read {path}:\n{e}")
-            return
+            refused = self._keep_checks(interactive)
+            if refused is not None:
+                return finish(refused)
+            if interactive:
+                panel = self._final_panel()
+                if panel is None:
+                    return finish(KeepResult(False, "error", "Could not build the final figure."))
+                if not self._warn_8bit_export():
+                    return finish(KeepResult(False, "cancelled", "8-bit warning cancelled."))
+                return finish(self._keep_write(panel, interactive=True))
+            if not self._has_8bit_blots():
+                return finish(self._keep_build_and_write())
 
-        scene, rect = self._final_scene_and_rect()
-        if scene is None:
-            return
-        if not self._warn_8bit_export():
-            return
+            def answered(proceed: bool) -> None:
+                if not proceed:
+                    finish(KeepResult(False, "cancelled",
+                                      "The 8-bit warning was cancelled in PysternBlot."))
+                    return
+                try:
+                    finish(self._keep_build_and_write())
+                except Exception as e:  # noqa: BLE001 (never leave _keeping set)
+                    finish(KeepResult(False, "error", f"Unexpected error: {e}"))
+            self._ask_8bit_without_blocking(answered)
+            return state["result"]
+        except Exception:
+            self._keeping = False
+            raise
+
+    def _ask_8bit_without_blocking(self, answered) -> None:
+        """The 8-bit warning for a Keep requested on the live link: raise
+        the window, open the box (window-modal, no nested event loop) and
+        call answered(proceed) when the user has answered."""
+        msg, proceed_btn = self._make_8bit_box()
+        self._keep_question = msg
+
+        def done(_code: int) -> None:
+            self._keep_question = None
+            proceed = msg.clickedButton() is proceed_btn
+            msg.deleteLater()
+            answered(proceed)
+
+        msg.finished.connect(done)
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        msg.open()
+
+    def _keep_checks(self, interactive: bool) -> KeepResult | None:
+        """None if the Keep may go on, else why not (shown when interactive)."""
+        if self._is_read_only():
+            if interactive:
+                self._refuse_if_read_only("keep this version")
+            return KeepResult(False, "read_only", "The project is open read-only in PysternBlot.")
+        self._flush_gesture()   # keep the committed state, after its log entry
+        bound = getattr(self, "_send_project_id", None)
+        if not self.current_project:
+            if interactive:
+                QMessageBox.information(self, "No project", "Create or open a project first.")
+            return KeepResult(False, "error", f"Project {bound} is not open in PysternBlot "
+                              "(no project is open).")
+        if self.current_project.project.id != bound:
+            if interactive:
+                QMessageBox.warning(
+                    self, "Keep this version",
+                    f"Only project {bound}, which Pyblication opened, can be kept to this panel.",
+                )
+            return KeepResult(False, "error", f"Project {bound} is not the current project in "
+                              f"PysternBlot ({self.current_project.project.id} is open).")
+        path = Path(self._export_to)
+        try:
+            if not self._is_previous_export(path):
+                raise KeepRefused(f"{path} exists and wasn't exported from this project; "
+                                  "not overwritten.")
+        except KeepRefused as e:
+            if interactive:
+                QMessageBox.warning(self, "Not kept", str(e))
+            return KeepResult(False, "refused", str(e))
+        except OSError as e:
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not read {path}:\n{e}")
+            return KeepResult(False, "error", f"Could not read {path}: {e}")
+        return None
+
+    def _keep_build_and_write(self) -> KeepResult:
+        """The live link's Keep after its checks: build, then write. The
+        project is checked again (the 8-bit question may have been open)."""
+        refused = self._keep_checks(False)
+        if refused is not None:
+            return refused
+        panel, problem = self._build_final_panel()
+        if panel is None:
+            return KeepResult(False, "error", problem[2])
+        return self._keep_write(panel, interactive=False)
+
+    def _keep_write(self, panel: PanelRender, *, interactive: bool) -> KeepResult:
+        path = Path(self._export_to)
 
         def may_replace(target: Path) -> None:
             if not self._is_previous_export(target):
-                raise SendRefused(f"{target} changed while sending; not overwritten.")
+                raise KeepRefused(f"{target} changed while keeping; not overwritten.")
 
         try:
-            _write_scene_pdf_atomic(scene, rect, path, may_replace)
-        except SendRefused as e:
-            QMessageBox.warning(self, "Not sent to Pyblication", str(e))
-            return
-        except OSError as e:
-            QMessageBox.critical(self, "Send error", f"Could not write {path}:\n{e}")
-            return
+            _write_scene_pdf_atomic(panel.scene, panel.export_rect, path, may_replace,
+                                    exact_page=panel.canvas is not None)
+        except KeepRefused as e:
+            if interactive:
+                QMessageBox.warning(self, "Not kept", str(e))
+            return KeepResult(False, "refused", str(e))
+        except (OSError, PdfPageBoxError) as e:
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not write {path}:\n{e}")
+            return KeepResult(False, "error", f"Could not write {path}: {e}")
 
+        extra = canvas_provenance(panel) if panel.canvas is not None else None
         try:
-            self._log_export(
+            sha = self._log_export(
                 str(path), fmt="pdf", field="final_pdf",
-                target_id=self.current_project.project.id,
+                target_id=self.current_project.project.id, extra=extra,
             )
         except OSError as e:
-            QMessageBox.critical(self, "Send error", f"Could not verify the sent PDF:\n{e}")
-            return
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not verify the kept PDF:\n{e}")
+            return KeepResult(False, "error", f"Could not verify the written PDF: {e}")
         self._save_project()
 
-        self.statusBar().showMessage(f"Sent to Pyblication: {path.name}", 10000)
+        size = path.stat().st_size
+        when = datetime.now(UTC).replace(microsecond=0)
+        self._last_kept = {"sha256": sha, "path": str(path), "timestamp_utc": when.isoformat()}
+        self._show_kept(path, sha, when)
+        live = getattr(self, "_live_link", None)
+        if live is not None:
+            live.after_keep()
+        return KeepResult(
+            True, path=str(path), sha256=sha, size=size,
+            canvas=extra["canvas"] if extra else None,
+            panel=extra["panel"] if extra else None,
+        )
+
+    def _show_kept(self, path: Path, sha: str, when: datetime) -> None:
+        """The confirmation: a status message, and a label that stays in the
+        status bar until the next Keep."""
+        self.statusBar().showMessage(f"Kept this version: {path.name}", 10000)
+        label = getattr(self, "keep_status_label", None)
+        if label is not None:
+            local = when.astimezone().strftime("%H:%M:%S")
+            label.setText(f"Kept {local} · {path.name} · {sha[:8]}…")
+            label.setToolTip(f"Last kept version: {path}\nSHA-256 {sha}")
+            label.setVisible(True)
 
     def export_final_svg(self):
         if self._refuse_if_read_only("export from it"):
             return
         self._flush_gesture()   # export the committed state, after its log entry
-        scene, rect = self._final_scene_and_rect()
-        if scene is None:
+        panel = self._final_panel()
+        if panel is None:
             return
+        scene, rect = panel.scene, panel.export_rect
 
         if not self._warn_8bit_export():
             return
@@ -523,7 +913,10 @@ class _ExportMixin:
         if not path.lower().endswith(".svg"):
             path += ".svg"
 
-        if not _write_scene_svg(scene, rect, path):
+        canvas = panel.canvas
+        written = (_write_canvas_svg(scene, rect, path) if canvas is not None
+                   else _write_scene_svg(scene, rect, path))
+        if not written:
             QMessageBox.critical(self, "Export error", f"Could not write SVG:\n{path}")
             return
 
@@ -531,6 +924,7 @@ class _ExportMixin:
             sha = self._log_export(
                 path, fmt="svg", field="final_svg",
                 target_id=self.current_project.project.id if self.current_project else None,
+                extra=canvas_provenance(panel) if canvas is not None else None,
             )
         except OSError as e:
             QMessageBox.critical(self, "Export error", f"Could not verify the exported SVG:\n{e}")
@@ -867,9 +1261,6 @@ class _ExportMixin:
         if active_ch is not None:
             active_wavelength = _marker_channel_key(active_ch)
 
-        marker_font = QFont(style.font_family, int(style.kda_label_font_size_pt))
-        marker_font.setBold(False)
-
         marker_pen = QPen(Qt.black)
         marker_pen.setWidth(5)
         marker_pen.setCosmetic(True)
@@ -920,14 +1311,13 @@ class _ExportMixin:
                     label = f"{kda:g}"
                 label = f"{label} kDa"
 
-                text_item = scene.addText(label, marker_font)
-                text_item.setDefaultTextColor(Qt.black)
-                br = text_item.boundingRect()
+                text_item = add_text(scene, label, style.font_family, style.kda_label_font_size_pt)
+                label_w, label_h = text_size(text_item)
 
                 if side == "right":
-                    text_item.setPos(tick_x1 + GAP, marker_y - br.height() / 2.0)
+                    text_item.setPos(tick_x1 + GAP, marker_y - label_h / 2.0)
                 else:
-                    text_item.setPos(tick_x0 - GAP - br.width(), marker_y - br.height() / 2.0)
+                    text_item.setPos(tick_x0 - GAP - label_w, marker_y - label_h / 2.0)
 
         return drawn_count
 

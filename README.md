@@ -179,13 +179,17 @@ of a manuscript. PysternBlot works with it without depending on it:
   Pyblication can tell which project produced a panel file, and keeps that
   project with every version of the panel.
 - **Edit.** Pyblication opens the right project with `--project <id>`.
-- **Send to Pyblication.** When Pyblication starts PysternBlot with
-  `--project <id> --export-to <panel>.pdf`, a **Send to Pyblication** button
+- **Keep this version.** When Pyblication starts PysternBlot with
+  `--project <id> --export-to <panel>.pdf`, a **Keep this version** button
   appears in the toolbar and next to **Export PDF** on the Final Result tab. It
   writes the final PDF straight to the panel file Pyblication watches, and
   Pyblication records it as a new panel version. The file is written
-  atomically, and it only replaces a previous export of the same project. The
-  send is logged like any other PDF export.
+  atomically, and it only replaces a previous export of the same project. Each
+  Keep is logged like any other PDF export.
+- **Live link.** With `--preview-to <file> --link <name>` as well,
+  PysternBlot rewrites a live preview after every change, and Pyblication can
+  ask for status or a Keep over a local socket (see the
+  [live link protocol](docs/live-link-protocol.md)).
 
 Launched without these options, PysternBlot works exactly as before.
 

@@ -236,6 +236,9 @@ class _ProjectIOMixin:
             self.workspace.read_only_ids.discard(pid)
         self._read_only_notice_shown = False
         self._update_read_only_indicator()
+        live = getattr(self, "_live_link", None)
+        if live is not None:
+            live.read_only_changed(project, read_only)
 
     def _update_read_only_indicator(self) -> None:
         read_only = self._is_read_only()
@@ -301,6 +304,9 @@ class _ProjectIOMixin:
         update_send = getattr(self, "_update_send_state", None)
         if update_send is not None:
             update_send()      # Send to Pyblication: only for the --project project
+        warn_canvas = getattr(self, "_warn_unrecognized_canvas", None)
+        if warn_canvas is not None:
+            warn_canvas(project)
         return True
 
     def _end_editing(self) -> None:

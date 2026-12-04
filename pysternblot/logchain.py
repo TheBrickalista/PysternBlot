@@ -49,7 +49,18 @@ def append_log_entry(project: Project, entry: OperationLogEntry) -> OperationLog
     entry_hash), prev_hash is set to GENESIS_HASH. In the latter case this
     also marks the start of the chained region: verify_log_chain() finds it
     by scanning for the first entry that carries an entry_hash.
+
+    A canvas converted on load from the first development format
+    (migrations.CanvasRepair) is logged first, so the log stays in order.
     """
+    from .migrations import flush_canvas_conversion
+
+    flush_canvas_conversion(project, entry.timestamp_utc)
+    return chain_entry(project, entry)
+
+
+def chain_entry(project: Project, entry: OperationLogEntry) -> OperationLogEntry:
+    """append_log_entry without the pending-conversion check."""
     log = project.operation_log
     if log and log[-1].entry_hash is not None:
         entry.prev_hash = log[-1].entry_hash

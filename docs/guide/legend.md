@@ -84,3 +84,17 @@ refers to the row directly above.
 with an underline above its two treatments. A Parent # used on non-adjacent
 cells is tinted amber and does not group them. Legends without Parent #
 numbers render exactly as before.
+
+## Recorded edits
+
+Every Legend tab edit is recorded in the project's operation log, like the
+other tabs' edits (see [Provenance and integrity](../concepts/provenance.md)):
+
+- the mode;
+- the number of upper or lower rows, with the rows before and after;
+- each committed change to a row, with the row before and after. Text counts
+  as committed when you press Return, pick a suggestion or leave the field,
+  not at every keystroke. Cell counts and Group # or Parent # numbers count
+  at each step.
+- a row's **Font** size, with one entry per adjustment of the spin box, from
+  its value before to its final value.

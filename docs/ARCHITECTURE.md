@@ -44,7 +44,9 @@ Project
     │   └── channels: list[BlotChannel]   # NIR only; empty for ECL blots
     ├── layout (order: list[blot_id])
     ├── legend (upper_rows / lower_rows: LegendRow — cells, cell_groups, parent_groups)
-    └── lane_layout (header_block, groups)
+    ├── lane_layout (header_block, groups)
+    └── canvas (Optional[Canvas]: preset snapshot, page_width/height_mm,
+                panel_width_mm, panel_height_mm | None = fit) — format 2
 ```
 
 `Project` also holds `assets: dict[sha256, AssetEntry]`, `marker_sets`, and
@@ -159,6 +161,63 @@ group of the lane-reference row, else the cell's even slot. With empty
 `parent_groups` this is exactly the two-level layout. Lower rows use
 `_draw_legend_row_core`.
 
+### Text at true size (all projects)
+
+Every text item is made by `render.add_text` (never `QFont(family, pt)` /
+`scene.addText`). Qt converts point sizes to pixels with the logical DPI (72 on
+macOS, 96 elsewhere) and rounds them to whole pixels, so `add_text` sets the
+size in pixels: a whole size N uses `setPixelSize(N)` (what macOS drew before);
+a fractional size uses pixel size `round(pt × 100)` on an item scaled 0.01,
+with the document margin × 100, so N pt is N scene units on every platform.
+`effective_pt(item)` reads the size back. Items carry a role in
+`data(ROLE_KEY)` (`TEXT_ROLES`, `LINE_ROLES`) so the canvas warnings can read
+the fonts and line widths from the scene.
+
+### Canvas layout (`build_panel`)
+
+`build_panel(project, root) -> PanelRender` (scene, canvas, page_rect,
+panel_rect, scale, images, warnings); `build_panel_scene` returns its scene. `PanelRender` carries `page_rect` (the
+reference page, on screen only) and `panel_rect` (at (0, 0), the page's
+top-left: what exports contain; `export_rect` is the panel, else the items'
+bounds). Without `panel.canvas` it runs the natural layout, unchanged
+(`LayoutMetrics.NATURAL`, scene units = image pixels). With a canvas
+(`_build_on_canvas`), scene units are pt and the layout fills the **panel**,
+not the page: `LayoutMetrics.TRUE_SIZE` gives the fixed parts (margins, gaps,
+ticks, non-cosmetic 0.5 pt lines, legend spacing), the label columns are sized
+from their text, and every image is scaled by one factor `s`: from the panel
+width in fit mode (`panel_height_mm` None; the panel's height is then the
+content's plus the margin), or `min(s_w, s_h)` for a fixed height. Up to four
+passes correct for text overhang, with a floor of `MIN_CANVAS_SCALE`. Images
+are never resampled (native pixmap, item scale). `canvas.py` (no Qt) holds the
+unit helpers, `page_record` / `panel_record`, `describe` (the status line),
+`PlacedImage` (effective ppi = 72 / pt per native pixel) and `canvas_warnings`
+(stable codes `WARNING_CODES`; too_wide / too_tall compare the panel with the
+page and the preset's maximum height). Presets come from `journal_presets.py`
+(no Qt), which loads `resources/journal_presets.json`, a byte copy of
+Pycrograph's file (pinned SHA-256 in `tests/test_journal_presets.py`);
+`publisher_widths` gives the quick widths and guides, `narrowest_width_mm` a
+new panel's default width.
+
+Canvas exports (`ui/export_mixin.py`) draw `panel_rect` only:
+`_write_canvas_pdf` renders on a page of `ceil(w) × ceil(h)` pt with the
+content at its top-left, then `_exact_media_box` rewrites Qt's `/MediaBox` and
+its equal `/TrimBox` in memory, at the same byte length so the xref stays
+valid, before one write. It refuses (`PdfPageBoxError`, nothing written) if
+the file has not exactly one MediaBox, a Crop/Bleed/Art box, a differing
+TrimBox, or a box that would not fit. `_write_canvas_svg` declares mm through
+1/100 pt steps; `_canvas_png_image` renders box × dpi pixels.
+`canvas_provenance` adds `canvas` (the page), `panel`, `scale`, `images`,
+`warnings` (and `png_dpi`) to the `export_generated` entry.
+
+On screen, `MainWindow._decorate_canvas_page` adds view-only items to the
+displayed scene (exports build their own): the page sheet, the shade outside
+the panel, the panel outline, the guides and their labels, and the
+`ui/panel_handle.PanelEdgeHandle` grips (not in read-only mode), each tagged
+in `data(ROLE_KEY)`. A drag moves only the outline and a size tag; its release
+calls `apply_panel_drag` (deferred past the mouse event), which goes through
+`MainWindow.set_canvas`, the single entry point for a canvas change (one
+`canvas_changed` entry, then a save; `fit_view=False` keeps the zoom).
+
 ## Physical scale (`physical_scale.py`)
 
 Some instruments export a fixed pixel grid whatever area was imaged (ImageQuant
@@ -205,7 +264,12 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, 
   controls.
 - **`export_mixin.py`** — PNG/PDF/SVG/TIFF and integrity-report exports, with a
   pre-export 8-bit warning.
-- **`legend_tab.py`** — standalone legend-editing widget.
+- **`legend_tab.py`** — standalone legend-editing widget. It compares the
+  legend with its last committed state on each committed edit, and
+  `take_edits()` gives the log entries (`legend_mode_changed`,
+  `legend_rows_resized`, `legend_row_changed`). `MainWindow._on_legend_changed`
+  logs them, then saves. A row's font spin goes through the gesture committer
+  (`legend_row_font_size_changed`).
 
 ## Integrity reporting (`integrity.py`)
 
@@ -316,6 +380,65 @@ Pyblication. The contract is Pyblication's `docs/plugin-protocol.md`
 - Exports are on disk with their log entry before the export dialog reports
   success (every export handler logs, then `_save_project()`, then shows the
   message); `tests/test_pyblication_ui.py` checks this for PNG, PDF and SVG.
+- **`open_project_send` / `open_project_live`** add `--export-to`, and
+  `--preview-to`, `--link` and `--canvas` for the live link. `provenance` is
+  accepted and ignored. `describe()["live_link"]` is 1; the plugin protocol
+  stays 1.
+
+## Keep this version and the live link
+
+- **Keep** (`_ExportMixin.keep_version`) is the single path for the button,
+  the toolbar action and the socket's `keep`. It runs the checks (read-only,
+  the `--project` project is current, the target is missing or a previous
+  export of this project), `_final_panel()` (every crop cache regenerated),
+  the 8-bit warning, the atomic write (`_write_scene_pdf_atomic`, guard
+  re-checked before `os.replace`), `_log_export` and a save. It returns a
+  `KeepResult`:
+  - interactive (the button): dialogs as for an export, and the 8-bit warning
+    via `exec()`;
+  - from the socket: no dialog but the 8-bit warning, opened with `open()`
+    (window-modal, no nested event loop) after raising the window. The reply
+    goes out from the box's `finished` signal.
+
+  `send_to_pyblication`, `send_to_pyblication_btn` / `_action`,
+  `enable_send_to_pyblication` and `SendRefused` are aliases kept for
+  compatibility.
+- **`live_link.py`** (no Qt): line framing with the 64 KiB cap
+  (`LineBuffer`), request validation, replies and events, the `--canvas`
+  option (`parse_canvas_option`, `resolve_canvas` against the journal
+  catalog, `canvas_matches`), and `render_key`.
+- **`render_key`** is the preview's de-dup key, a SHA-256 over everything
+  `build_panel` reads:
+  - `project.panel`, `project.assets` and `project.marker_sets`;
+  - the contents of each included row's `preview_crop_*.tif`, or the
+    original's sha when the cache is missing.
+
+  It does not cover the operation log or the project metadata, so a Keep
+  (which logs and saves, and rewrites identical caches) never triggers a
+  preview.
+- **`ui/live_link.py`** (`LiveLink`, owned by `MainWindow._live_link`):
+  - the 500 ms single-shot preview timer, restarted from `_show_figure`;
+  - `write_preview`: `build_panel` on the current caches, then the atomic
+    writer with a no-op guard. It is not logged;
+  - the `QLocalServer` (`UserAccessOption`), one client at a time, and the
+    events. Before `listen`, a short connect attempt checks the name.
+    `UserAccessOption` makes Qt on Unix rename its socket over the name,
+    which would silently replace a live server. If someone answers, the name
+    is left alone and the session runs without the socket. Otherwise a stale
+    file blocking `listen` is removed (`removeServer`) and `listen` is
+    retried once.
+
+  Hooks: `_show_figure` → `schedule()`, `_set_read_only` →
+  `read_only_changed()`, `closeEvent` → `close()` (the closing event).
+- **Launch** (`main.check_live_options`, pure; `app.apply_launch_options`):
+  combination rules, one launch dialog, stderr, then the canvas question
+  (`offer_requested_canvas` → `set_canvas`), then `start_live_link`.
+- The **preview equals Keep** only if the on-screen refresh keeps the crop
+  caches current. `tests/test_live_preview.py` checks it after one edit of
+  each kind: crop, rotation, kDa label, protein label, legend text, legend
+  row font, outline, canvas, and handle release.
+- `tools/live_link_probe.py` (not packaged) plays Pyblication's part for
+  hand tests.
 
 ## Test data
 
@@ -340,7 +463,25 @@ Pyblication) can share one workspace, at different versions.
   - `save_project` refuses to replace an on-disk file of a newer format.
   - Archive import skips newer projects.
   - A step that changes data should log a migration entry. The 0 → 1 step only
-    adds the stamp, so it logs nothing.
+    adds the stamp, and 1 → 2 (the optional canvas) changes nothing, so
+    neither logs.
+  - Every reader (`Workspace.load_project`, archive import, the plugin's
+    log-chain check) builds the project through
+    `migrations.project_from_dict`: migrations, then `normalize_canvas`,
+    then validation. `normalize_canvas` repairs a `panel.canvas` the models
+    do not accept. The first dev build's `{preset, width_mm, height_mm}`
+    becomes a page plus a fixed panel of that size; the `CanvasRepair` stays
+    pending on the project (a private attribute) until the first
+    `append_log_entry` or `project_json_text`, which logs one
+    `canvas_changed` entry before anything else. Any other shape loads with
+    `canvas = None`, and `project_json_text` (save and archive export) writes
+    the stored value back unchanged until `MainWindow.set_canvas` replaces
+    it, logging old = the stored value. Exports record it as
+    `canvas_unrecognized`.
+  - `save_project` writes the lowest format that holds the project
+    (`required_format_version`: 2 with a canvas, else 1), so an older
+    PysternBlot still opens a project without a canvas. In memory the project
+    keeps the current version.
 - **Unknown fields:**
   - Every persisted model derives from `models._Model` (`extra="allow"`), so
     fields a newer version adds are kept and written back.

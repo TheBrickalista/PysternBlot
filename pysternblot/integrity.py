@@ -24,6 +24,7 @@ from .image_utils import (
 )
 from .jsonsafe import dumps_strict
 from .logchain import verify_log_chain
+from .migrations import unrecognized_canvas
 from .physical_scale import blot_scale_record, native_crop_size, scale_warnings
 from .models import Project, SaturationStats
 from .storage import Workspace, sha256_file
@@ -340,6 +341,10 @@ def _current_file_hash(path: str, cache: dict) -> tuple[Optional[str], str]:
     return cache[key]
 
 
+_CANVAS_EXPORT_KEYS = ("canvas", "panel", "scale", "images", "warnings", "png_dpi",
+                       "canvas_unrecognized")
+
+
 def collect_exports(project: Project) -> list[dict[str, Any]]:
     """One record per export_generated / source_asset_exported log entry, in
     log order, each re-verified against the file currently at its path.
@@ -375,7 +380,7 @@ def collect_exports(project: Project) -> list[dict[str, Any]]:
             # The source export copies the asset byte for byte and verifies
             # the copy, so the asset hash is the hash of the written file.
             recorded = entry.asset_sha256 if isinstance(entry.asset_sha256, str) else None
-        candidates.append({
+        rec = {
             "log_index": index,
             "operation": entry.operation,
             "field": entry.field,
@@ -387,7 +392,15 @@ def collect_exports(project: Project) -> list[dict[str, Any]]:
             "recorded_sha256": recorded,
             "current_sha256": None,
             "status": None,
-        })
+        }
+        if isinstance(value, dict):
+            # Canvas exports (export_mixin.canvas_provenance): the page and
+            # panel they were made for, the image scale, each image's effective ppi and
+            # the warnings active then. Absent from other exports.
+            for key in _CANVAS_EXPORT_KEYS:
+                if key in value:
+                    rec[key] = value[key]
+        candidates.append(rec)
 
     latest_for_path: dict[str, int] = {}
     for i, rec in enumerate(candidates):
@@ -474,6 +487,16 @@ def build_integrity_report(
         ],
     }
 
+    raw_canvas = unrecognized_canvas(project)
+    if raw_canvas is not None:
+        # A stored canvas this version does not recognise (kept on disk).
+        report["panel"]["canvas_unrecognized"] = raw_canvas
+    canvas = getattr(project.panel, "canvas", None)
+    if canvas is not None:
+        # The final page size (canvas.py); absent without a canvas, so such
+        # reports are unchanged. Each canvas export records its own canvas.
+        report["panel"]["canvas"] = canvas.model_dump()
+
     # Exports are derived from the operation log (each export_generated /
     # source_asset_exported entry, re-verified against the file on disk),
     # plus any paths passed explicitly via exported_files.
@@ -541,6 +564,25 @@ def _exports_html(exports: list[dict[str, Any]]) -> str:
     for rec in exports:
         status = rec.get("status") or ""
         kind = " / ".join(esc(v) for v in (rec.get("format"), rec.get("field")) if v)
+        canvas = rec.get("canvas")
+        if isinstance(canvas, dict):
+            name = canvas.get("preset") or "Custom"
+            kind += (f"<br>Page: {esc(name)}, {esc(canvas.get('page_width_mm'))} × "
+                     f"{esc(canvas.get('page_height_mm'))} mm")
+            panel = rec.get("panel")
+            if isinstance(panel, dict):
+                kind += (f"<br>Panel: {esc(panel.get('width_mm'))} × "
+                         f"{esc(panel.get('computed_height_mm'))} mm "
+                         f"({esc(panel.get('height_mode'))})")
+            ppis = [im.get("effective_ppi") for im in rec.get("images") or []
+                    if isinstance(im, dict) and isinstance(im.get("effective_ppi"), (int, float))]
+            if ppis:
+                kind += f"<br>Lowest image resolution: {esc(min(ppis))} ppi"
+            for w in rec.get("warnings") or []:
+                if isinstance(w, dict):
+                    kind += f"<br>⚠ {esc(w.get('code'))}: {esc(w.get('message'))}"
+        if "canvas_unrecognized" in rec:
+            kind += "<br>⚠ Made without the stored canvas (not recognised by this version)"
         status_html = f"<b>{esc(status)}</b><br>{esc(_EXPORT_STATUS_TEXT.get(status, ''))}"
         if status == "changed" and rec.get("current_sha256"):
             status_html += f"<br>Current: <code>{esc(rec['current_sha256'])}</code>"
@@ -559,6 +601,44 @@ def _exports_html(exports: list[dict[str, Any]]) -> str:
         "<th>Time UTC</th><th>Kind</th><th>Target</th><th>Path</th>"
         "<th>Recorded SHA-256</th><th>Status</th>"
         "</tr>\n</thead>\n<tbody>\n" + "\n".join(rows) + "\n</tbody>\n</table>"
+    )
+
+
+def _canvas_html(panel: dict[str, Any]) -> str:
+    """The "Canvas" section (only for a project with a canvas)."""
+    canvas = panel.get("canvas")
+    esc = lambda v: html.escape("" if v is None else str(v))  # noqa: E731
+    if "canvas_unrecognized" in panel:
+        return (
+            "<h2>Canvas</h2>\n"
+            "<p>The project's stored canvas is in a format this version of PysternBlot "
+            "does not recognise. It is kept unchanged in project.json; the figure and "
+            "its exports are made without a canvas.</p>\n"
+            f"<pre>{esc(json.dumps(panel['canvas_unrecognized'], indent=2, ensure_ascii=False))}</pre>\n"
+        )
+    if not isinstance(canvas, dict):
+        return ""
+    preset = canvas.get("preset")
+    if isinstance(preset, dict):
+        rules = (f"{esc(preset.get('name'))} ({esc(preset.get('publisher'))}): "
+                 f"{esc(preset.get('dpi'))} dpi, maximum height {esc(preset.get('max_height_mm'))} mm, "
+                 f"thinnest line {esc(preset.get('min_line_pt'))} pt")
+        lo, hi = preset.get("font_min_pt"), preset.get("font_max_pt")
+        if lo is not None or hi is not None:
+            rules += f", fonts {esc(lo)}–{esc(hi)} pt"
+    else:
+        rules = "Custom page (no journal preset)"
+    height = canvas.get("panel_height_mm")
+    panel_height = "fit to content" if height is None else f"{esc(height)} mm"
+    return (
+        "<h2>Canvas</h2>\n"
+        f"<p>Page (reference, not exported): {esc(canvas.get('page_width_mm'))} × "
+        f"{esc(canvas.get('page_height_mm'))} mm.<br>"
+        f"Panel (exported, at the page's top-left): {esc(canvas.get('panel_width_mm'))} mm wide, "
+        f"height {panel_height}; laid out in pt at true size.<br>"
+        f"Preset: {rules}.</p>\n"
+        "<p>Each canvas export below records the page and panel it was made for, the "
+        "effective resolution of every image and the warnings active at export time.</p>\n"
     )
 
 
@@ -769,7 +849,7 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
 </table>
 """
 
-    exports_section = _exports_html(report.get("exports") or [])
+    exports_section = _canvas_html(report.get("panel") or {}) + _exports_html(report.get("exports") or [])
 
     panel_scale_warnings = (report.get("panel") or {}).get("physical_scale_warnings") or []
     scale_warnings_html = "".join(

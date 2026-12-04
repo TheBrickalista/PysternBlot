@@ -13,11 +13,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtWidgets import QGraphicsScene
+from PySide6.QtWidgets import QGraphicsScene, QGraphicsTextItem
 from PySide6.QtGui import QFont, QPixmap, QPen, QColor
 from PySide6.QtCore import QRectF, Qt
 
-from .models import BlotChannel, Crop, MarkerBand, Project, LegendRow, LegendZone
+from .canvas import (
+    CanvasWarning,
+    PlacedImage,
+    canvas_warnings,
+    mm_to_pt,
+    page_size_pt,
+    pt_to_mm,
+)
+from .models import BlotChannel, Canvas, Crop, MarkerBand, Project, LegendRow, LegendZone
 from .ui.crop_rect_item import CropRectItem
 from .physical_scale import blot_display_scale, native_crop_size, template_size_from_native
 
@@ -37,6 +45,149 @@ PROVENANCE_IMAGE_ORIGIN: tuple[float, float] = (10.0, 10.0)
 
 # Size of the legend export zone used when a blot has none stored.
 DEFAULT_LEGEND_ZONE_SIZE: tuple[float, float] = (300.0, 200.0)
+
+
+# ---------------------------------------------------------------------------
+# Text at its true point size
+# ---------------------------------------------------------------------------
+#
+# Every scene is drawn with 1 scene unit = 1 pt in the exported page, so a
+# font of N pt must be N scene units tall. QFont(family, pt) does not give
+# that: Qt converts points to pixels with the screen's logical DPI (72 on
+# macOS, 96 on Windows, Linux and offscreen), so the same project printed
+# 9 pt text on a Mac and 12 pt elsewhere. Qt also rounds every font to a
+# whole pixel size (8.5 pt drew as 9). The helpers below set the pixel size
+# directly (DPI-independent; for a whole size this is exactly what macOS
+# drew before), and draw a fractional size at FRACTIONAL_TEXT_SCALE times
+# its size on an item scaled back down, so 8.5 pt stays 8.5 pt (in the PDF:
+# 850 Tf under a 0.01 scale, still live, embedded text).
+
+FRACTIONAL_TEXT_SCALE = 100.0
+QT_DOCUMENT_MARGIN = 4.0      # QTextDocument's default margin, in item units
+
+
+def _is_whole(pt: float) -> bool:
+    return abs(pt - round(pt)) < 1e-9
+
+
+def scene_font(family: str, pt: float, *, bold: bool = False) -> tuple[QFont, float]:
+    """(font, item scale) drawing `pt` points as `pt` scene units."""
+    pt = max(float(pt), 0.01)
+    font = QFont(family)
+    if _is_whole(pt):
+        font.setPixelSize(max(1, round(pt)))
+        scale = 1.0
+    else:
+        font.setPixelSize(max(1, round(pt * FRACTIONAL_TEXT_SCALE)))
+        scale = 1.0 / FRACTIONAL_TEXT_SCALE
+    font.setBold(bold)
+    return font, scale
+
+
+def add_text(scene: QGraphicsScene, text: str, family: str, pt: float, *,
+             bold: bool = False, doc_margin: Optional[float] = None,
+             role: Optional[str] = None) -> QGraphicsTextItem:
+    """A black text item at `pt` points. doc_margin: the document margin in
+    scene units (None = Qt's default, as before). role tags the item
+    (TEXT_ROLES) for the canvas checks."""
+    font, scale = scene_font(family, pt, bold=bold)
+    item = scene.addText(text, font)
+    item.setDefaultTextColor(Qt.black)
+    if scale != 1.0 or doc_margin is not None:
+        margin = QT_DOCUMENT_MARGIN if doc_margin is None else float(doc_margin)
+        item.document().setDocumentMargin(margin / scale)
+    if scale != 1.0:
+        item.setScale(scale)
+    if role is not None:
+        item.setData(ROLE_KEY, role)
+    return item
+
+
+def text_size(item: QGraphicsTextItem) -> tuple[float, float]:
+    """(width, height) of a text item in scene units (its scale applied)."""
+    br = item.boundingRect()
+    k = item.scale()
+    return br.width() * k, br.height() * k
+
+
+def effective_pt(item: QGraphicsTextItem) -> float:
+    """The size a text item prints at, in pt (= scene units)."""
+    font = item.font()
+    px = font.pixelSize() if font.pixelSize() > 0 else font.pointSizeF()
+    return float(px) * item.scale()
+
+
+# Item roles (QGraphicsItem.data(ROLE_KEY)) of what a figure draws; the
+# canvas warnings read fonts and line widths back from the scene by role.
+ROLE_KEY = 0
+TEXT_ROLES = {"legend": "legend text", "kda_label": "kDa labels", "protein_label": "protein labels"}
+LINE_ROLES = {"border": "image borders", "marker": "marker ticks",
+              "marker_highlight": "highlighted marker ticks", "underline": "legend underlines"}
+
+
+def _tag(item, role: str):
+    item.setData(ROLE_KEY, role)
+    return item
+
+
+# ---------------------------------------------------------------------------
+# Layout metrics: natural (image pixels, as before) and true size (pt)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class LayoutMetrics:
+    """Every fixed distance and line width of the figure layout.
+
+    NATURAL reproduces the layout as it was before canvases, in image
+    pixels with cosmetic pens; TRUE_SIZE is the canvas layout, in pt with
+    pens of a true width (canvas.py)."""
+    true_size: bool
+    margin: float                   # x0 = y0 of the content
+    col_gap: float                  # image column -> right (protein) column
+    legend_gap: float               # legend <-> first / last blot, upper <-> lower
+    row_extra: float                # space below a legend row
+    row_extra_underlined: float     # ... when its underline is below the text
+    underline_above: float          # underline this far above the row's text
+    underline_below: float          # ... or this far below its bottom
+    underline_pad: float            # underline shortened by this at each end
+    underline_width: float
+    doc_margin: Optional[float]     # text document margin (None = Qt's default)
+    tick_x0_from_left: Optional[float]  # marker tick start from the column's left (NATURAL)
+    tick_len: float                 # ... else its length (TRUE_SIZE)
+    tick_gap: float                 # marker tick end -> image
+    label_gap: float                # kDa label -> tick
+    marker_width: float
+    marker_highlight_width: float
+    border_per_unit: float          # border width per Style.border_width_px
+    cosmetic_pens: bool
+
+
+NATURAL = LayoutMetrics(
+    true_size=False, margin=20.0, col_gap=10.0, legend_gap=10.0,
+    row_extra=8.0, row_extra_underlined=14.0,
+    underline_above=6.0, underline_below=4.0, underline_pad=20.0, underline_width=2.0,
+    doc_margin=None, tick_x0_from_left=45.0, tick_len=7.0, tick_gap=8.0, label_gap=4.0,
+    marker_width=5.0, marker_highlight_width=8.0, border_per_unit=1.0, cosmetic_pens=True,
+)
+
+# Canvas layout, in pt. Line widths respect the thinnest journal minimum in
+# the presets (0.25-0.5 pt); gaps are small because Pyblication places the
+# panel 1:1 and spaces panels itself.
+TRUE_SIZE = LayoutMetrics(
+    true_size=True, margin=1.0, col_gap=3.0, legend_gap=3.0,
+    row_extra=2.0, row_extra_underlined=4.0,
+    underline_above=1.5, underline_below=1.5, underline_pad=2.0, underline_width=0.5,
+    doc_margin=0.0, tick_x0_from_left=None, tick_len=4.0, tick_gap=1.5, label_gap=1.5,
+    marker_width=0.5, marker_highlight_width=1.0, border_per_unit=0.5, cosmetic_pens=False,
+)
+TRUE_SIZE_BLOT_GAP = 3.0
+
+
+def _pen(width: float, cosmetic: bool) -> QPen:
+    pen = QPen(Qt.black)
+    pen.setWidthF(float(width))
+    pen.setCosmetic(cosmetic)
+    return pen
 
 
 def default_legend_zone(image_w: float, image_h: float) -> LegendZone:
@@ -234,14 +385,15 @@ def derive_lane_groups(
     return spans, errors
 
 
-def _legend_row_font(style, row: LegendRow) -> QFont:
-    size = float(row.font_size_pt) if getattr(row, "font_size_pt", None) is not None else float(style.font_size_pt)
-    return QFont(style.font_family, int(size))
+def _legend_row_pt(style, row: LegendRow) -> float:
+    size = getattr(row, "font_size_pt", None)
+    return float(size) if size is not None else float(style.font_size_pt)
 
 
-def _measure_text_h(scene: QGraphicsScene, font: QFont) -> float:
-    tmp = scene.addText("Ag", font)
-    text_h = tmp.boundingRect().height()
+def _measure_text_h(scene: QGraphicsScene, family: str, pt: float,
+                    m: LayoutMetrics = NATURAL) -> float:
+    tmp = add_text(scene, "Ag", family, pt, doc_margin=m.doc_margin)
+    text_h = text_size(tmp)[1]
     scene.removeItem(tmp)
     return text_h
 
@@ -262,27 +414,28 @@ def _padded(ids, n: int) -> list[int]:
 def _draw_legend_row_texts(
     scene: QGraphicsScene,
     row: LegendRow,
-    font: QFont,
+    family: str,
+    pt: float,
     y: float,
     centers: list[float],
     left_col_x: float,
     ladder_w: float,
     right_col_x: float,
+    m: LayoutMetrics = NATURAL,
 ) -> None:
     """Left label (centred in the ladder column), cell texts (centred on
     `centers`), right label (left-aligned in the protein column)."""
 
+    def _text(text: str):
+        return add_text(scene, text, family, pt, doc_margin=m.doc_margin, role="legend")
+
     def _centered(text: str, cx: float) -> None:
-        t = scene.addText(text, font)
-        t.setDefaultTextColor(Qt.black)
-        br = t.boundingRect()
-        t.setPos(cx - br.width() / 2.0, y)
+        t = _text(text)
+        t.setPos(cx - text_size(t)[0] / 2.0, y)
 
     if row.left:
-        t = scene.addText(row.left, font)
-        t.setDefaultTextColor(Qt.black)
-        br = t.boundingRect()
-        t.setPos(left_col_x + (ladder_w - br.width()) / 2.0, y)
+        t = _text(row.left)
+        t.setPos(left_col_x + (ladder_w - text_size(t)[0]) / 2.0, y)
 
     for cx, txt in zip(centers, list(row.cells or [])):
         txt = (txt or "").strip()
@@ -290,8 +443,7 @@ def _draw_legend_row_texts(
             _centered(txt, cx)
 
     if row.right:
-        t = scene.addText(row.right, font)
-        t.setDefaultTextColor(Qt.black)
+        t = _text(row.right)
         t.setPos(right_col_x, y)
 
 
@@ -322,6 +474,7 @@ def _draw_legend_row_core(
     right_col_x: float,
     lane_row: LegendRow | None = None,
     underline_above: bool = False,
+    m: LayoutMetrics = NATURAL,
 ) -> float:
     """
     Draws a single legend row into `scene`. Returns next y.
@@ -340,8 +493,8 @@ def _draw_legend_row_core(
 
     Underlines fire only when lane_row is row (i.e. this IS the lane_ref row).
     """
-    font = _legend_row_font(style, row)
-    text_h = _measure_text_h(scene, font)
+    pt = _legend_row_pt(style, row)
+    text_h = _measure_text_h(scene, style.font_family, pt, m)
 
     _lr = lane_row if lane_row is not None else row
     _n_lanes, lane_w, spans, _errors = _lane_geometry(_lr, img_col_w)
@@ -366,28 +519,30 @@ def _draw_legend_row_core(
             cx = img_col_x + (i + 0.5) * (lane_w if is_lane_ref_row else own_step)
         centers.append(cx)
 
-    _draw_legend_row_texts(scene, row, font, y, centers, left_col_x, ladder_w, right_col_x)
+    _draw_legend_row_texts(scene, row, style.font_family, pt, y, centers,
+                           left_col_x, ladder_w, right_col_x, m)
 
     # ----- underlines: lane-reference row only -----
     underline_drawn = False
     if lane_row is row and spans:
-        underline_y = (y - 6.0) if underline_above else (y + text_h + 4.0)
+        underline_y = (y - m.underline_above) if underline_above else (y + text_h + m.underline_below)
         lane_extents = [(img_col_x + i * lane_w, img_col_x + (i + 1) * lane_w) for i in range(_n_lanes)]
-        for x1, x2 in _underline_segments(lane_extents, spans.values(), _UNDERLINE_GAP_PX / 2.0):
-            _add_underline(scene, x1, x2, underline_y)
+        for x1, x2 in _underline_segments(lane_extents, spans.values(), m.underline_pad):
+            _add_underline(scene, x1, x2, underline_y, m)
             underline_drawn = True
 
     # When the underline is above our text it is already in the preceding gap,
     # so no extra trailing space is needed.  Only inflate spacing for the
     # original below-text case.
-    extra = 14.0 if (underline_drawn and not underline_above) else 8.0
+    extra = m.row_extra_underlined if (underline_drawn and not underline_above) else m.row_extra
     return y + text_h + extra
 
 
-def _add_underline(scene: QGraphicsScene, x1: float, x2: float, y: float) -> None:
-    pen = QPen(Qt.black, 2)
+def _add_underline(scene: QGraphicsScene, x1: float, x2: float, y: float,
+                   m: LayoutMetrics = NATURAL) -> None:
+    pen = QPen(Qt.black, m.underline_width)
     pen.setCapStyle(Qt.FlatCap)
-    scene.addLine(x1, y, x2, y, pen)
+    _tag(scene.addLine(x1, y, x2, y, pen), "underline")
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +583,7 @@ def compute_upper_legend_layout(
     lane_ref: LegendRow,
     img_col_x: float,
     img_col_w: float,
+    pad: float = _UNDERLINE_GAP_PX / 2.0,
 ) -> UpperLegendLayout:
     """Horizontal layout of the upper legend rows (pure, no Qt).
 
@@ -448,7 +604,6 @@ def compute_upper_legend_layout(
     """
     n_lanes, lane_w, spans, _lane_errors = _lane_geometry(lane_ref, img_col_w)
     lane_extents = [(img_col_x + i * lane_w, img_col_x + (i + 1) * lane_w) for i in range(n_lanes)]
-    pad = _UNDERLINE_GAP_PX / 2.0
     n_rows = len(upper_rows)
     rows: list[UpperRowLayout | None] = [None] * n_rows
 
@@ -523,26 +678,29 @@ def _draw_upper_legend_block(
     img_col_w: float,
     right_col_x: float,
     underline_above: bool,
+    m: LayoutMetrics = NATURAL,
 ) -> float:
     """Draws the upper legend rows; the single path used by the Figure tab
     (build_panel_scene) and the Legend export zone (draw_legend_into_scene).
     Returns the y below the last row."""
-    layout = compute_upper_legend_layout(legend_upper, lane_ref, img_col_x, img_col_w)
+    layout = compute_upper_legend_layout(legend_upper, lane_ref, img_col_x, img_col_w,
+                                         pad=m.underline_pad)
     for row, row_layout in zip(legend_upper, layout.rows):
-        font = _legend_row_font(style, row)
-        text_h = _measure_text_h(scene, font)
-        _draw_legend_row_texts(scene, row, font, y, row_layout.centers, left_col_x, ladder_w, right_col_x)
+        pt = _legend_row_pt(style, row)
+        text_h = _measure_text_h(scene, style.font_family, pt, m)
+        _draw_legend_row_texts(scene, row, style.font_family, pt, y, row_layout.centers,
+                               left_col_x, ladder_w, right_col_x, m)
 
         underline_drawn = False
         if row_layout.lane_underlines:
-            underline_y = (y - 6.0) if underline_above else (y + text_h + 4.0)
+            underline_y = (y - m.underline_above) if underline_above else (y + text_h + m.underline_below)
             for x1, x2 in row_layout.lane_underlines:
-                _add_underline(scene, x1, x2, underline_y)
+                _add_underline(scene, x1, x2, underline_y, m)
             underline_drawn = True
         for x1, x2 in row_layout.parent_underlines:
-            _add_underline(scene, x1, x2, y - 6.0)
+            _add_underline(scene, x1, x2, y - m.underline_above, m)
 
-        extra = 14.0 if (underline_drawn and not underline_above) else 8.0
+        extra = m.row_extra_underlined if (underline_drawn and not underline_above) else m.row_extra
         y = y + text_h + extra
     return y
 
@@ -605,114 +763,164 @@ def draw_legend_into_scene(
     return y
 
 
+@dataclass
+class PanelRender:
+    """The figure as build_panel laid it out.
+
+    panel_rect: the canvas panel in scene units (pt), at (0, 0): what an
+    export contains. page_rect: the canvas page around it (on screen only,
+    never exported). Both None without a canvas (the figure then has no
+    page: its exports are cut to its items).
+    scale: s, the canvas scale of the blot images (None without a canvas).
+    images: each placed image with its effective resolution (canvas only).
+    warnings: the canvas warnings (canvas.py), [] without a canvas."""
+    scene: QGraphicsScene
+    canvas: Optional[Canvas] = None
+    page_rect: Optional[QRectF] = None
+    panel_rect: Optional[QRectF] = None
+    scale: Optional[float] = None
+    images: list[PlacedImage] = field(default_factory=list)
+    warnings: list[CanvasWarning] = field(default_factory=list)
+
+    @property
+    def export_rect(self) -> QRectF:
+        """What an export draws: the canvas panel, else the items' bounds."""
+        if self.panel_rect is not None:
+            return QRectF(self.panel_rect)
+        return self.scene.itemsBoundingRect()
+
+    @property
+    def panel_height_mm(self) -> Optional[float]:
+        """The panel's height as laid out (computed in fit mode)."""
+        return pt_to_mm(self.panel_rect.height()) if self.panel_rect is not None else None
+
+
 def build_panel_scene(project: Project, workspace_root: Path) -> QGraphicsScene:
-    """
-    Final Result view = (optional) legend + stacked cropped previews + protein labels.
+    """The Final Result scene (build_panel(...).scene)."""
+    return build_panel(project, workspace_root).scene
+
+
+def _render_rows(project: Project) -> list[tuple]:
+    """(blot, channel|None) rows of the final figure, in stack order: only
+    included blots; NIR blots give one row per included channel (sorted by
+    channel_index), ECL blots one row (channel None)."""
+    order = list(getattr(project.panel.layout, "order", []))
+    blot_by_id = {b.id: b for b in project.panel.blots if b.included_in_final}
+    ordered_blots = [blot_by_id[i] for i in order if i in blot_by_id] or list(blot_by_id.values())
+    rows: list[tuple] = []
+    for blot in ordered_blots:
+        if blot.is_nir():
+            for ch in sorted(blot.channels, key=lambda c: c.channel_index):
+                if ch.included_in_final:
+                    rows.append((blot, ch))
+        else:
+            rows.append((blot, None))
+    return rows
+
+
+def _load_row_pixmap(workspace_root: Path, blot, ch) -> QPixmap:
+    if ch is not None:
+        # NIR channel: load from per-channel cache
+        p = workspace_root / "assets" / ch.asset_sha256 / f"preview_crop_{blot.id}_ch{ch.channel_index}.tif"
+        pm = _load_pixmap_from_path(p)
+        if pm.isNull():
+            pm = _load_original_pixmap(workspace_root, ch.asset_sha256)
+    else:
+        pm = _load_preview_crop_pixmap(workspace_root, blot.asset_sha256, blot.id)
+        if pm.isNull():
+            pm = _load_original_pixmap(workspace_root, blot.asset_sha256)
+    return pm
+
+
+def _figure_marker_bands(project: Project, blot, ch):
+    """(assignment, label or None, highlighted) of every overlay-ladder band
+    the figure draws on a row: show_in_final, show_only_highlighted and the
+    per-channel wavelength filter applied. label is None when labels are off."""
+    ladder = getattr(blot, "overlay_ladder", None)
+    if ladder is None or not getattr(ladder, "bands", None):
+        return
+    marker_library = getattr(project, "marker_sets", []) or []
+    marker_set = next((ms for ms in marker_library if ms.id == ladder.marker_set_id), None)
+    show_labels = bool(getattr(ladder, "show_labels", True))
+
+    for assignment in ladder.bands:
+        if not bool(getattr(assignment, "show_in_final", True)):
+            continue
+        kda = float(assignment.kda)
+        preset_band = None
+        if marker_set is not None:
+            preset_band = next(
+                (b for b in marker_set.bands if abs(float(b.kda) - kda) < 0.001),
+                None
+            )
+        # If marker_set is missing, do NOT silently hide everything.
+        if bool(getattr(ladder, "show_only_highlighted", False)) and marker_set is not None:
+            if preset_band is None or not bool(getattr(preset_band, "highlight", False)):
+                continue
+        # Per-channel filter: NIR rows only show bands whose channels list includes
+        # this channel's wavelength (empty channels list = visible everywhere).
+        if ch is not None and preset_band is not None:
+            if not _band_visible_on_channel(preset_band, _marker_channel_key(ch)):
+                continue
+        is_highlighted = bool(getattr(preset_band, "highlight", False)) if preset_band else False
+        label = None
+        if show_labels:
+            label = getattr(preset_band, "label", None) if preset_band else None
+            if not label:
+                label = f"{kda:g}"
+            label = f"{label} kDa"
+        yield assignment, label, is_highlighted
+
+
+def _protein_label(blot, ch):
+    """(text, pt or None) of a row's protein label (per channel for NIR)."""
+    protein_label = ch.protein_label if ch is not None else getattr(blot, "protein_label", None)
+    return getattr(protein_label, "text", ""), getattr(protein_label, "font_size_pt", None)
+
+
+def _compose_panel(
+    project: Project,
+    render_rows: list[tuple],
+    pixmaps: list[QPixmap],
+    scales: list[float],
+    m: LayoutMetrics,
+    *,
+    image_scale: float,
+    x0: float,
+    y0: float,
+    ladder_w: float,
+    blot_gap: float,
+    col_gap: float,
+) -> tuple[QGraphicsScene, float]:
+    """Draw the figure: (optional) legend + stacked crops + markers + protein
+    labels. Returns (scene, y of the layout's bottom edge).
+
     Alignment rules:
       - left legend text centered in ladder column
       - legend cells centered on lane centers across the image column
       - right legend text left-aligned in protein column
       - positions use QGraphicsTextItem.boundingRect() (more accurate than QFontMetrics)
-    """
+
+    Each row's crop is drawn at scales[i] * image_scale: scales are the
+    physical-scale display factors (physical_scale), image_scale is 1 without
+    a canvas and the canvas factor s with one."""
     scene = QGraphicsScene()
     s = project.panel.style
-    font = QFont(s.font_family, int(s.font_size_pt))
+    family = s.font_family
 
-    if not project.panel.blots:
-        scene.addText("No blots in this project.", font)
-        return scene
+    row_k = [k * image_scale for k in scales]
+    max_w = max((pm.width() * k for pm, k in zip(pixmaps, row_k) if not pm.isNull()), default=0)
 
-    # ---- layout constants ----
-    x0, y0 = 20.0, 20.0
-    ladder_w = float(s.ladder_col_width_px)
-    gap_between_blots = float(s.gap_between_blots_px)
     left_col_x = x0
     img_col_x = x0 + ladder_w
-    col_gap = 10.0  # gap between image and protein column
-
-    # ---- stack order (only included blots appear in the final figure) ----
-    order = list(getattr(project.panel.layout, "order", []))
-    blot_by_id = {b.id: b for b in project.panel.blots if b.included_in_final}
-    ordered_blots = [blot_by_id[i] for i in order if i in blot_by_id] or list(blot_by_id.values())
-
-    # ---- expand into render rows: (blot, channel|None) ----
-    # NIR blots produce one row per channel (sorted by channel_index).
-    # ECL blots produce one row (channel=None).
-    # Ladder bands render on every NIR row where they are visible:
-    #   channels==[] → all rows; explicit channels → matching wavelength only.
-    render_rows: list[tuple] = []
-    for blot in ordered_blots:
-        if blot.is_nir():
-            for ch in sorted(blot.channels, key=lambda c: c.channel_index):
-                if ch.included_in_final:
-                    render_rows.append((blot, ch))
-        else:
-            render_rows.append((blot, None))
-
-    # ---- preload pixmaps (and compute max image width for consistent column layout) ----
-    pixmaps: list[QPixmap] = []
-    for blot, ch in render_rows:
-        if ch is not None:
-            # NIR channel: load from per-channel cache
-            p = workspace_root / "assets" / ch.asset_sha256 / f"preview_crop_{blot.id}_ch{ch.channel_index}.tif"
-            pm = _load_pixmap_from_path(p)
-            if pm.isNull():
-                pm = _load_original_pixmap(workspace_root, ch.asset_sha256)
-        else:
-            pm = _load_preview_crop_pixmap(workspace_root, blot.asset_sha256, blot.id)
-            if pm.isNull():
-                pm = _load_original_pixmap(workspace_root, blot.asset_sha256)
-        pixmaps.append(pm)
-
-    if not render_rows:
-        scene.addText("No blots in this project.", font)
-        return scene
-
-    # Display scale per row (physical_scale): crops are cut in native pixels
-    # (template x f) and drawn at 1 / f, so every blot shows the same physical
-    # size. 1.0 whenever all images share one pixel size (no transform is set).
-    scales = [blot_display_scale(project, blot) for blot, _ch in render_rows]
-
-    max_w = max((pm.width() * k for pm, k in zip(pixmaps, scales) if not pm.isNull()), default=0)
-    max_h = max((pm.height() * k for pm, k in zip(pixmaps, scales) if not pm.isNull()), default=0)
-    if max_w <= 0 or max_h <= 0:
-        scene.addText("Could not load blot previews.", font).setPos(x0, y0)
-        return scene
-
     img_col_w = float(max_w)
     right_col_x = img_col_x + img_col_w + col_gap
 
-    # ---- helpers ----
-    def _add_text(text: str, x: float, y: float) -> None:
-        t = scene.addText(text, font)
-        t.setDefaultTextColor(Qt.black)
-        t.setPos(x, y)
-
-    def _add_text_centered(text: str, cx: float, y: float) -> None:
-        t = scene.addText(text, font)
-        t.setDefaultTextColor(Qt.black)
-        br = t.boundingRect()
-        t.setPos(cx - br.width() / 2.0, y)
-
-    def _add_text_centered_in_col(text: str, col_x: float, col_w: float, y: float) -> None:
-        # center text in a fixed-width column
-        t = scene.addText(text, font)
-        t.setDefaultTextColor(Qt.black)
-        br = t.boundingRect()
-        t.setPos(col_x + (col_w - br.width()) / 2.0, y)
-
-    # ---- legend row renderer (extracted to module-level _draw_legend_row_core
-    # so draw_legend_into_scene() — used by the legend export zone — can reuse
-    # the exact same alignment/underline math) ----
-    def _draw_legend_row(
-        row: LegendRow,
-        y: float,
-        lane_row: LegendRow | None = None,
-        underline_above: bool = False,
-    ) -> float:
+    def _draw_legend_row(row: LegendRow, y: float, lane_row: LegendRow | None = None,
+                         underline_above: bool = False) -> float:
         return _draw_legend_row_core(
             scene, s, row, y, left_col_x, ladder_w, img_col_x, img_col_w, right_col_x,
-            lane_row=lane_row, underline_above=underline_above,
+            lane_row=lane_row, underline_above=underline_above, m=m,
         )
 
     y = y0
@@ -729,16 +937,24 @@ def build_panel_scene(project: Project, workspace_root: Path) -> QGraphicsScene:
         _lane_ref = legend.lower_rows[0] if has_lower else upper[-1]
         y = _draw_upper_legend_block(
             scene, s, upper, _lane_ref, y, left_col_x, ladder_w, img_col_x, img_col_w, right_col_x,
-            underline_above=(not has_lower and len(upper) > 1),
+            underline_above=(not has_lower and len(upper) > 1), m=m,
         )
-        y += 10.0  # gap before first blot
+        y += m.legend_gap  # gap before first blot
+
+    border_pen = _pen(float(getattr(s, "border_width_px", 1)) * m.border_per_unit, m.cosmetic_pens)
+    marker_pen = _pen(m.marker_width, m.cosmetic_pens)
+    marker_highlight_pen = _pen(m.marker_highlight_width, m.cosmetic_pens)
+    tick_x1 = img_col_x - m.tick_gap
+    tick_x0 = (left_col_x + m.tick_x0_from_left if m.tick_x0_from_left is not None
+               else tick_x1 - m.tick_len)
 
     # ---- render rows ----
-    for (blot, ch), pm, display_scale in zip(render_rows, pixmaps, scales):
+    for (blot, ch), pm, display_scale in zip(render_rows, pixmaps, row_k):
         if pm.isNull():
-            t = scene.addText(f"Could not load image for blot: {blot.id}", font)
+            t = add_text(scene, f"Could not load image for blot: {blot.id}", family,
+                         s.font_size_pt, doc_margin=m.doc_margin)
             t.setPos(x0, y)
-            y += t.boundingRect().height() + 8.0
+            y += text_size(t)[1] + 8.0
             continue
 
         img_item = scene.addPixmap(pm)
@@ -750,117 +966,255 @@ def build_panel_scene(project: Project, workspace_root: Path) -> QGraphicsScene:
         disp_h = pm.height() * display_scale
 
         if getattr(s, "border_enabled", True):
-            pen = QPen(Qt.black, float(getattr(s, "border_width_px", 1)))
-            pen.setCosmetic(True)
-            scene.addRect(img_col_x, y, disp_w, disp_h, pen)
+            _tag(scene.addRect(img_col_x, y, disp_w, disp_h, border_pen), "border")
 
         # --- MW marker annotations — per-band filter controls which rows each band appears on ---
-        ladder = getattr(blot, "overlay_ladder", None)
-
-        if ladder is not None and getattr(ladder, "bands", None):
-            marker_library = getattr(project, "marker_sets", []) or []
-
-            marker_set = next(
-                (ms for ms in marker_library if ms.id == ladder.marker_set_id),
-                None
-            )
-
-            marker_font = QFont(s.font_family, int(s.kda_label_font_size_pt))
-            marker_font.setBold(False)
-
-            marker_pen = QPen(Qt.black)
-            marker_pen.setWidth(5)
-            marker_pen.setCosmetic(True)
-
-            marker_highlight_pen = QPen(Qt.black)
-            marker_highlight_pen.setWidth(8)
-            marker_highlight_pen.setCosmetic(True)
-
-            _row_crop = blot.get_channel_crop(ch.channel_index) if ch is not None else blot.crop
-            crop_y = float(getattr(_row_crop, "y", 0.0))
-            tick_x0 = left_col_x + 45.0
-            tick_x1 = img_col_x - 8.0
-
-            for assignment in ladder.bands:
-                if not bool(getattr(assignment, "show_in_final", True)):
-                    continue
-
-                # y_px and crop_y are native pixels of this blot; the crop is
-                # drawn at display_scale (1 / f), so a native offset maps to
-                # offset * display_scale.
-                marker_y_in_crop = (float(assignment.y_px) - crop_y) * display_scale
-
-                # Do not skip: show MW marker position relative to crop,
-                # even if it falls slightly outside the cropped image.
-                # This makes it clear where the marker lies relative to the crop.
-
-                kda = float(assignment.kda)
-
-                preset_band = None
-                if marker_set is not None:
-                    preset_band = next(
-                        (b for b in marker_set.bands if abs(float(b.kda) - kda) < 0.001),
-                        None
-                    )
-
-                # If marker_set is missing, do NOT silently hide everything.
-                if bool(getattr(ladder, "show_only_highlighted", False)) and marker_set is not None:
-                    if preset_band is None or not bool(getattr(preset_band, "highlight", False)):
-                        continue
-
-                # Per-channel filter: NIR rows only show bands whose channels list includes
-                # this channel's wavelength (empty channels list = visible everywhere).
-                if ch is not None and preset_band is not None:
-                    if not _band_visible_on_channel(preset_band, _marker_channel_key(ch)):
-                        continue
-
-                is_highlighted = bool(getattr(preset_band, "highlight", False)) if preset_band else False
-                pen = marker_highlight_pen if is_highlighted else marker_pen
-
-                yy = y + marker_y_in_crop
-
-                scene.addLine(tick_x0, yy, tick_x1, yy, pen)
-
-                if bool(getattr(ladder, "show_labels", True)):
-                    label = getattr(preset_band, "label", None) if preset_band else None
-                    if not label:
-                        label = f"{kda:g}"
-                    label = f"{label} kDa"
-
-                    text_item = scene.addText(label, marker_font)
-                    text_item.setDefaultTextColor(Qt.black)
-                    br = text_item.boundingRect()
-
-                    text_item.setPos(
-                        tick_x0 - 4.0 - br.width(),
-                        yy - br.height() / 2.0,
-                    )
+        _row_crop = blot.get_channel_crop(ch.channel_index) if ch is not None else blot.crop
+        crop_y = float(getattr(_row_crop, "y", 0.0))
+        for assignment, label, is_highlighted in _figure_marker_bands(project, blot, ch):
+            # y_px and crop_y are native pixels of this blot; the crop is
+            # drawn at display_scale, so a native offset maps to
+            # offset * display_scale.
+            # Do not skip: show MW marker position relative to crop,
+            # even if it falls slightly outside the cropped image.
+            yy = y + (float(assignment.y_px) - crop_y) * display_scale
+            pen = marker_highlight_pen if is_highlighted else marker_pen
+            _tag(scene.addLine(tick_x0, yy, tick_x1, yy, pen),
+                 "marker_highlight" if is_highlighted else "marker")
+            if label is not None:
+                text_item = add_text(scene, label, family, s.kda_label_font_size_pt,
+                                     doc_margin=m.doc_margin, role="kda_label")
+                w, h = text_size(text_item)
+                text_item.setPos(tick_x0 - m.label_gap - w, yy - h / 2.0)
 
         # Protein label on the right (vertically centered) — per-channel for NIR
-        protein_label = ch.protein_label if ch is not None else getattr(blot, "protein_label", None)
-        label = getattr(protein_label, "text", "")
-
+        label, protein_pt = _protein_label(blot, ch)
         if label:
-            protein_font_size = getattr(protein_label, "font_size_pt", None)
-            if protein_font_size is None:
-                protein_font_size = s.font_size_pt
+            t = add_text(scene, label, family,
+                         s.font_size_pt if protein_pt is None else protein_pt,
+                         doc_margin=m.doc_margin, role="protein_label")
+            t.setPos(right_col_x, y + disp_h / 2.0 - text_size(t)[1] / 2.0)
 
-            protein_font = QFont(s.font_family, int(protein_font_size))
-
-            t = scene.addText(label, protein_font)
-            t.setDefaultTextColor(Qt.black)
-            br = t.boundingRect()
-            t.setPos(right_col_x, y + disp_h / 2.0 - br.height() / 2.0)
-
-        y += disp_h + gap_between_blots
+        y += disp_h + blot_gap
 
     # ---- lower legend ----
     if legend and getattr(legend, "lower_rows", None):
-        y += 10.0
+        y += m.legend_gap
         for row in legend.lower_rows:
             y = _draw_legend_row(row, y, lane_row=row)
+        bottom = y - m.row_extra
+    else:
+        bottom = y - blot_gap
+    return scene, bottom
 
-    return scene
+
+def _message_panel(project: Project, text: str, at: tuple[float, float] | None = None) -> PanelRender:
+    s = project.panel.style
+    canvas = project.panel.canvas
+    scene = QGraphicsScene()
+    item = add_text(scene, text, s.font_family, s.font_size_pt,
+                    doc_margin=None if canvas is None else TRUE_SIZE.doc_margin)
+    item.setDefaultTextColor(QColor())   # as scene.addText drew it before
+    if at is not None:
+        item.setPos(*at)
+    page = panel = None
+    if canvas is not None:
+        w, h = page_size_pt(canvas)
+        page = QRectF(0.0, 0.0, w, h)
+        panel_h = (mm_to_pt(canvas.panel_height_mm) if canvas.panel_height_mm is not None
+                   else item.sceneBoundingRect().bottom() + TRUE_SIZE.margin)
+        panel = QRectF(0.0, 0.0, mm_to_pt(canvas.panel_width_mm), panel_h)
+    return PanelRender(scene=scene, canvas=canvas, page_rect=page, panel_rect=panel)
+
+
+def build_panel(project: Project, workspace_root: Path) -> PanelRender:
+    """Lay out the Final Result figure.
+
+    Without a canvas: in image pixels, exactly as before canvases existed
+    (fonts aside: see add_text). With project.panel.canvas: in pt on a page
+    of exactly the canvas size (canvas.py), every image scaled by one
+    factor s so the layout fits the page, aligned top-left."""
+    s = project.panel.style
+    if not project.panel.blots:
+        return _message_panel(project, "No blots in this project.")
+
+    render_rows = _render_rows(project)
+    # ---- preload pixmaps (and compute max image width for consistent column layout) ----
+    pixmaps = [_load_row_pixmap(workspace_root, blot, ch) for blot, ch in render_rows]
+    if not render_rows:
+        return _message_panel(project, "No blots in this project.")
+
+    # Display scale per row (physical_scale): crops are cut in native pixels
+    # (template x f) and drawn at 1 / f, so every blot shows the same physical
+    # size. 1.0 whenever all images share one pixel size (no transform is set).
+    scales = [blot_display_scale(project, blot) for blot, _ch in render_rows]
+    natural_w = max((pm.width() * k for pm, k in zip(pixmaps, scales) if not pm.isNull()), default=0)
+    natural_h = max((pm.height() * k for pm, k in zip(pixmaps, scales) if not pm.isNull()), default=0)
+    if natural_w <= 0 or natural_h <= 0:
+        return _message_panel(project, "Could not load blot previews.",
+                              at=(NATURAL.margin, NATURAL.margin) if project.panel.canvas is None
+                              else (TRUE_SIZE.margin, TRUE_SIZE.margin))
+
+    canvas = project.panel.canvas
+    if canvas is None:
+        scene, _bottom = _compose_panel(
+            project, render_rows, pixmaps, scales, NATURAL,
+            image_scale=1.0, x0=NATURAL.margin, y0=NATURAL.margin,
+            ladder_w=float(s.ladder_col_width_px),
+            blot_gap=float(s.gap_between_blots_px), col_gap=NATURAL.col_gap,
+        )
+        return PanelRender(scene=scene)
+    return _build_on_canvas(project, canvas, render_rows, pixmaps, scales)
+
+
+# Smallest canvas image scale: used when the fixed-size content alone does
+# not fit the page (content_overflow), so the images never vanish.
+MIN_CANVAS_SCALE = 0.01
+_FIT_PASSES = 4
+
+
+def _text_width(family: str, pt: float, text: str, m: LayoutMetrics) -> float:
+    scene = QGraphicsScene()
+    return text_size(add_text(scene, text, family, pt, doc_margin=m.doc_margin))[0]
+
+
+def _canvas_columns(project: Project, render_rows: list[tuple], m: LayoutMetrics) -> tuple[float, float]:
+    """(left, right) label column widths in pt, from their content: the left
+    column holds the kDa labels and marker ticks, and the legend's left
+    labels; the right one the protein labels and the legend's right labels."""
+    s = project.panel.style
+    family = s.font_family
+    left = 0.0
+    right = 0.0
+    for blot, ch in render_rows:
+        bands = list(_figure_marker_bands(project, blot, ch))
+        if bands:
+            labels = [label for _a, label, _h in bands if label is not None]
+            widest = max((_text_width(family, s.kda_label_font_size_pt, lb, m) for lb in labels),
+                         default=0.0)
+            need = m.tick_len + m.tick_gap + ((widest + m.label_gap) if labels else 0.0)
+            left = max(left, need)
+        text, pt = _protein_label(blot, ch)
+        if text:
+            right = max(right, _text_width(family, s.font_size_pt if pt is None else pt, text, m))
+    legend = getattr(project.panel, "legend", None)
+    for row in list(getattr(legend, "upper_rows", []) or []) + list(getattr(legend, "lower_rows", []) or []):
+        pt = _legend_row_pt(s, row)
+        if row.left:
+            left = max(left, _text_width(family, pt, row.left, m))
+        if row.right:
+            right = max(right, _text_width(family, pt, row.right, m))
+    return left, right
+
+
+def _scene_fonts_and_lines(scene: QGraphicsScene) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    fonts, lines = [], []
+    for item in scene.items():
+        role = item.data(ROLE_KEY)
+        if role in TEXT_ROLES and isinstance(item, QGraphicsTextItem):
+            fonts.append((TEXT_ROLES[role], round(effective_pt(item), 3)))
+        elif role in LINE_ROLES:
+            lines.append((LINE_ROLES[role], round(item.pen().widthF(), 3)))
+    return fonts, lines
+
+
+def _build_on_canvas(project: Project, canvas: Canvas, render_rows, pixmaps, scales) -> PanelRender:
+    """The canvas layout, inside the panel box (panel at the page's
+    top-left, (0, 0)). Fixed pt parts (label columns sized from their text,
+    gaps, legend rows) plus the images at k_i * s, with
+
+        fit to content:  s = (W - fixed width) / natural image column width,
+                         and the panel's height is the layout's;
+        fixed height:    s = min((W - fixed width) / natural column width,
+                                 (H - fixed height) / sum of natural row heights),
+
+    where W x H is the panel and the natural sizes are those drawn without a
+    canvas (native pixels x display scale), so the crops keep their relative
+    scales. Labels can overhang their row (a kDa label at a crop's edge, a
+    protein label taller than its row): up to _FIT_PASSES passes then move
+    the origin and reduce s until everything is inside the panel. Content
+    aligned top-left; spare space (fixed height) is left white. The page is
+    only a reference: it does not limit the layout."""
+    m = TRUE_SIZE
+    page_w, page_h = page_size_pt(canvas)
+    page = QRectF(0.0, 0.0, page_w, page_h)
+    panel_w = mm_to_pt(canvas.panel_width_mm)
+    fixed_height = canvas.panel_height_mm is not None
+    panel_h = mm_to_pt(canvas.panel_height_mm) if fixed_height else None
+
+    left_w, right_w = _canvas_columns(project, render_rows, m)
+    col_gap = m.col_gap if right_w > 0 else 0.0
+    ladder_w = left_w
+
+    valid = [(pm, k) for pm, k in zip(pixmaps, scales) if not pm.isNull()]
+    natural_w = max(pm.width() * k for pm, k in valid)
+    natural_h = sum(pm.height() * k for pm, k in valid)
+
+    def compose(scale: float, ox: float, oy: float):
+        return _compose_panel(
+            project, render_rows, pixmaps, scales, m,
+            image_scale=scale, x0=ox, y0=oy, ladder_w=ladder_w,
+            blot_gap=TRUE_SIZE_BLOT_GAP, col_gap=col_gap,
+        )
+
+    ox = oy = m.margin
+    fixed_w = ladder_w + col_gap + right_w
+    candidates = [(panel_w - 2 * m.margin - fixed_w) / natural_w]
+    if fixed_height:
+        # Fixed height: the layout height at s = 1 minus the images' (rows
+        # are linear in s: legend rows and gaps do not depend on it).
+        _scene1, bottom1 = compose(1.0, ox, oy)
+        fixed_h = (bottom1 - oy) - natural_h
+        candidates.append((panel_h - 2 * m.margin - fixed_h) / natural_h)
+    overflow = any(c <= 0 for c in candidates)
+    scale = max(min(candidates), MIN_CANVAS_SCALE)
+
+    eps = 1e-3
+    for _ in range(_FIT_PASSES):
+        scene, _bottom = compose(scale, ox, oy)
+        bbox = scene.itemsBoundingRect()
+        over_l = max(0.0, -bbox.left())
+        over_t = max(0.0, -bbox.top())
+        over_r = max(0.0, bbox.right() - panel_w)
+        over_b = max(0.0, bbox.bottom() - panel_h) if fixed_height else 0.0
+        if max(over_l, over_t, over_r, over_b) <= eps:
+            break
+        ox += over_l
+        oy += over_t
+        new_scale = scale
+        if over_l + over_r > eps:
+            new_scale = min(new_scale, scale - (over_l + over_r) / natural_w)
+        if over_t + over_b > eps and fixed_height:
+            new_scale = min(new_scale, scale - (over_t + over_b) / natural_h)
+        if new_scale < MIN_CANVAS_SCALE:
+            new_scale = MIN_CANVAS_SCALE
+            overflow = True
+        scale = new_scale
+    else:
+        scene, _bottom = compose(scale, ox, oy)
+
+    bbox = scene.itemsBoundingRect()
+    if not fixed_height:
+        panel_h = max(bbox.bottom(), 0.0) + m.margin    # fit to content
+    panel = QRectF(0.0, 0.0, panel_w, panel_h)
+    if not panel.adjusted(-eps, -eps, eps, eps).contains(bbox):
+        overflow = True
+    overflow_mm = None
+    if overflow:
+        need = bbox.united(panel)
+        overflow_mm = (pt_to_mm(need.width()), pt_to_mm(need.height()))
+
+    images = [
+        PlacedImage(blot.id, ch.channel_index if ch is not None else None,
+                    pm.width(), pm.height(), k * scale)
+        for (blot, ch), pm, k in zip(render_rows, pixmaps, scales) if not pm.isNull()
+    ]
+    fonts, lines = _scene_fonts_and_lines(scene)
+    warnings = canvas_warnings(canvas, panel_height_mm=pt_to_mm(panel_h), images=images,
+                               fonts=fonts, lines=lines, overflow_mm=overflow_mm)
+    return PanelRender(scene=scene, canvas=canvas, page_rect=page, panel_rect=panel,
+                       scale=scale, images=images, warnings=warnings)
+
 
 def build_provenance_scene(
     project: Project,
@@ -898,11 +1252,14 @@ def build_provenance_scene(
     """
     scene = QGraphicsScene()
     s = project.panel.style
-    font = QFont(s.font_family, int(s.font_size_pt))
+
+    def _message(text: str) -> QGraphicsScene:
+        item = add_text(scene, text, s.font_family, s.font_size_pt)
+        item.setDefaultTextColor(QColor())   # palette colour, as before
+        return scene
 
     if not project.panel.blots:
-        scene.addText("No blots in this project.", font)
-        return scene
+        return _message("No blots in this project.")
 
     blot = None
     if blot_id:
@@ -945,12 +1302,10 @@ def build_provenance_scene(
         pixmap_cache=pixmap_cache,
     )
     if pm.isNull():
-        scene.addText(
+        return _message(
             "Could not load blot image from workspace assets.\n"
-            "Try importing a PNG/JPG first; TIFF 16-bit may require a different loader.",
-            font
+            "Try importing a PNG/JPG first; TIFF 16-bit may require a different loader."
         )
-        return scene
 
     # Full blot image
     x0, y0 = PROVENANCE_IMAGE_ORIGIN
@@ -1145,8 +1500,6 @@ def build_provenance_scene(
         highlight_pen.setWidth(8)
         highlight_pen.setCosmetic(True)
 
-        label_font = QFont(s.font_family, int(s.kda_label_font_size_pt))
-        label_font.setBold(True)
 
         TICK_LENGTH = 50.0
         TICK_GAP    = 15.0
@@ -1192,13 +1545,12 @@ def build_provenance_scene(
                     label = f"{kda:g}"
                 label = f"{label} kDa"
 
-                text_item = scene.addText(label, label_font)
-                text_item.setDefaultTextColor(Qt.black)
-                br = text_item.boundingRect()
+                text_item = add_text(scene, label, s.font_family, s.kda_label_font_size_pt, bold=True)
+                label_w, label_h = text_size(text_item)
 
                 if getattr(ladder, "side", "left") == "right":
-                    text_item.setPos(tick_x1 + LABEL_GAP, y - br.height() / 2.0)
+                    text_item.setPos(tick_x1 + LABEL_GAP, y - label_h / 2.0)
                 else:
-                    text_item.setPos(tick_x0 - br.width() - LABEL_GAP, y - br.height() / 2.0)
+                    text_item.setPos(tick_x0 - label_w - LABEL_GAP, y - label_h / 2.0)
 
     return scene

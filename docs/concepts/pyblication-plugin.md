@@ -64,7 +64,7 @@ pysternblot --project <project-id>
 The same option can be used directly. Without `--project`, PysternBlot
 starts as usual, on its Home tab.
 
-## Sending a new panel version
+## Keeping a new panel version
 
 Pyblication can also start PysternBlot with the path of the panel file it
 watches:
@@ -73,7 +73,7 @@ watches:
 pysternblot --project <project-id> --export-to /absolute/path/panels/blot.pdf
 ```
 
-A **Send to Pyblication** button then appears in the toolbar and next to
+A **Keep this version** button then appears in the toolbar and next to
 **Export PDF**. It is enabled while that project is open. It writes the final
 PDF, the same file as **Export PDF**, to that path:
 
@@ -84,16 +84,41 @@ PDF, the same file as **Export PDF**, to that path:
   SHA-256 isn't recorded by this project's own `export_generated` entries is
   not overwritten. The check runs again just before the rename.
 
-The send is logged as a `final_pdf` export, and the project is saved, as for
+Each Keep is logged as a `final_pdf` export, and the project is saved, as for
 any export. `plugin.identify()` therefore finds the project for the new file.
+The status bar confirms it, and "Kept HH:MM:SS · name · sha…" stays there
+until the next Keep.
 
 `--export-to` must be absolute, end in `.pdf`, have an existing folder, and
 come with `--project`. Otherwise PysternBlot starts normally without the
 button and says why.
 
 The plugin offers this launch as `open_project_send(project_id,
-project_path, export_to)` in `describe()`. It is an optional extension of
-plugin protocol 1, which Pyblication may use or ignore.
+project_path, export_to, provenance=None)` in `describe()`. It is an optional
+extension of plugin protocol 1, which Pyblication may use or ignore.
+`provenance` is accepted and ignored. (The button was called **Send to
+Pyblication** during development. The old method and attribute names are
+kept for compatibility.)
+
+## Live link
+
+Pyblication can also follow the panel while you edit it. With
+`open_project_live` (announced as `describe()["live_link"] == 1`), it starts
+PysternBlot with `--preview-to <file> --link <name>`, and optionally a
+`--canvas` to ask for:
+
+- After every change, PysternBlot rewrites a **live preview** PDF, the same
+  figure Keep would write, about half a second after the last redraw. It is
+  not recorded in the project.
+- Pyblication can ask over a local socket for the session's **status** and
+  ask PysternBlot to **keep this version**, with the same result as the
+  button.
+- If Pyblication asks for a canvas that differs from the project's,
+  PysternBlot asks you once whether to use it.
+
+When Pyblication disconnects, PysternBlot stays open and the preview stops;
+**Keep this version** still works. The protocol is specified in
+[Live link protocol](../live-link-protocol.md).
 
 ## Workspace location
 

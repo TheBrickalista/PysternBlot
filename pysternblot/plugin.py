@@ -63,6 +63,9 @@ from .paths import WORKSPACE_ENV, default_workspace
 
 PROTOCOL = 1
 LIVE_LINK = 1   # docs/live-link-protocol.md; the plugin protocol stays 1
+# Copied from a canvas export's export_generated entry into identify()'s
+# provenance (the cross-app contract with Pyblication).
+CANVAS_RECORD_KEYS = ("canvas", "panel", "scale", "images", "warnings")
 _CHUNK = 1 << 20
 
 
@@ -243,6 +246,12 @@ def identify(export_path: str) -> dict[str, Any] | None:
     }
     if others:
         provenance["also_logged_in"] = others
+    # A canvas export's size records, verbatim from the entry (absent for
+    # exports without a canvas and older ones): Pyblication places the panel
+    # 1:1 from them.
+    for key in CANVAS_RECORD_KEYS:
+        if key in value:
+            provenance[key] = value[key]
 
     members = [{"path": str(path.absolute()), "role": "project", "name": "project.json"}]
     members += [_asset_member(workspace, data, sha) for sha in _referenced_assets(data)]

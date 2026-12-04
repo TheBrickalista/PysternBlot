@@ -18,7 +18,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   status. It only reads the workspace, never writes to it. Registered as the
   `pyblication.plugins` entry point `pysternblot`; PysternBlot doesn't depend
   on Pyblication and works exactly as before without it. See
-  "Pyblication plugin" in the docs.
+  "Pyblication plugin" in the docs. For an export made on a canvas, the
+  provenance also carries the size records from its log entry (`canvas`,
+  `panel`, `scale`, `images`, `warnings`), so Pyblication can place the
+  panel at its true size. These keys are absent for other exports.
 - **`--project <id>`** opens a project at startup (used by Pyblication to open
   the project behind a panel). Without it the app starts as before.
 - **`PYSTERNBLOT_WORKSPACE`** environment variable: use another workspace

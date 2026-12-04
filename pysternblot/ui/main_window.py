@@ -8,10 +8,10 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QTabWidget, QVBoxLayout, QHBoxLayout, QLabel, QMessageBox, QToolBar, QSlider, QComboBox, QPushButton, QDial, QCheckBox, QSpinBox, QFrame, QSizePolicy, QTableWidget, QTableWidgetItem, QRadioButton, QButtonGroup, QScrollArea, QPlainTextEdit, QLineEdit, QInputDialog, QListWidget, QSplitter, QToolButton
+    QMainWindow, QWidget, QTabWidget, QVBoxLayout, QHBoxLayout, QLabel, QMessageBox, QToolBar, QSlider, QComboBox, QPushButton, QDial, QCheckBox, QSpinBox, QFrame, QSizePolicy, QTableWidget, QTableWidgetItem, QRadioButton, QButtonGroup, QScrollArea, QPlainTextEdit, QLineEdit, QInputDialog, QListWidget, QSplitter, QToolButton, QDialog
 )
-from PySide6.QtGui import QAction, QPixmap, QIntValidator, QDoubleValidator, QDesktopServices, QPainter
-from PySide6.QtCore import Qt, QThreadPool, QUrl
+from PySide6.QtGui import QAction, QBrush, QColor, QPainterPath, QPen, QPixmap, QIntValidator, QDoubleValidator, QDesktopServices, QPainter
+from PySide6.QtCore import QRectF, Qt, QThreadPool, QTimer, QUrl
 
 import atexit
 import json
@@ -20,16 +20,21 @@ from pathlib import Path
 from importlib.resources import files
 from importlib.metadata import version as _pkg_version
 
-from ..migrations import ProjectFormatTooNewError
+from ..migrations import UNRECOGNIZED, ProjectFormatTooNewError, unrecognized_canvas
 from ..storage import Workspace
-from ..render import ProvenancePixmapCache, build_panel_scene, build_provenance_scene, default_legend_zone
+from ..render import ROLE_KEY, ProvenancePixmapCache, build_panel, build_provenance_scene, default_legend_zone
+from ..canvas import describe as describe_canvas, mm_to_pt
+from ..journal_presets import publisher_widths
 from ..physical_scale import scale_warnings
 from ..image_utils import get_bit_depth, load_image_as_uint16
 from ..integrity import SATURATION_SOLID_PIXEL_THRESHOLD
 from ..models import (
     Blot,
+    Canvas,
     LegendZone,
 )
+from .canvas_dialog import CanvasDialog
+from .panel_handle import ACCENT, HEIGHT, WIDTH, PanelEdgeHandle
 from .legend_tab import LegendTab
 from .gesture_commit import GestureCommitter
 from .zoomable_graphics_view import ZoomableGraphicsView
@@ -372,6 +377,13 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.final_refresh_btn.clicked.connect(lambda: self.refresh_previews())
         final_top.addWidget(self.final_refresh_btn)
 
+        # Canvas: the panel's final printed size (canvas.py); "No canvas"
+        # keeps the figure sized by its images, as before.
+        self.canvas_btn = QPushButton("Canvas…")
+        self.canvas_btn.setToolTip("Final printed size of the panel (journal preset or custom)")
+        self.canvas_btn.clicked.connect(self.open_canvas_dialog)
+        final_top.addWidget(self.canvas_btn)
+
         self.export_png_btn = QPushButton("Export PNG")
         self.export_png_btn.clicked.connect(self.export_final_png)
         final_top.addWidget(self.export_png_btn)
@@ -401,6 +413,10 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         final_top.addStretch(1)
 
         final_l.addLayout(final_top)
+
+        self.canvas_status_label = QLabel("No canvas")
+        self.canvas_status_label.setStyleSheet("color: #374151; font-size: 11px;")
+        final_l.addWidget(self.canvas_status_label)
 
         self.scale_warning_label = QLabel()
         self.scale_warning_label.setWordWrap(True)
@@ -1608,14 +1624,282 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         if not self.current_project:
             return
 
-        panel_scene = build_panel_scene(self.current_project, self.workspace.root)
-        if panel_scene is None:
-            raise RuntimeError("build_panel_scene returned None (expected QGraphicsScene).")
-
         # fit=True forces a refit; fit=False keeps the user's zoom and pan
         # (or fits, if the view is still in fit mode).
-        self.view.set_scene_keep_view(panel_scene, force_fit=fit)
+        self._show_figure(force_fit=fit)
+
+    # ------------------------------------------------------------------
+    # Final Result figure and its canvas
+    # ------------------------------------------------------------------
+
+    _PAGE_OUTLINE = QColor("#6b7280")
+    _PAGE_SURROUND = QColor("#c9cdd3")
+    _OUTSIDE_PANEL = QColor(17, 24, 39, 14)     # light shade over the page outside the panel
+    _GUIDE = QColor("#9ca3af")
+
+    def _show_figure(self, *, force_fit: bool = False) -> None:
+        """Build the Final Result figure (render.build_panel) and show it.
+        Every figure redraw goes through here. With a canvas, the page and
+        its decorations are added to the on-screen scene only (exports build
+        their own scene and draw the panel box alone): see
+        _decorate_canvas_page."""
+        panel = build_panel(self.current_project, self.workspace.root)
+        if panel is None or panel.scene is None:
+            raise RuntimeError("build_panel returned no scene (expected QGraphicsScene).")
+        scene = panel.scene
+        if panel.page_rect is not None:
+            self._decorate_canvas_page(panel)
+        self._figure_panel = (self.current_project, panel)
+        self.view.set_scene_keep_view(scene, force_fit=force_fit)
+        self._update_canvas_status(panel)
         self._update_scale_warnings()
+
+    def _decorate_canvas_page(self, panel) -> None:
+        """View-only items, tagged with their role in data(ROLE_KEY):
+        the page as a white sheet with a grey outline ("page_sheet"), the page
+        outside the panel lightly shaded ("panel_shade"), the panel's own
+        outline ("panel_outline"), a dashed guide at each narrower width of
+        the publisher's presets ("guide", "guide_label") and the drag handles
+        ("panel_handle"; not in read-only mode). Fit (the view's whole-scene
+        fit) then shows the whole page, so the panel's share is visible."""
+        scene, page, box, canvas = panel.scene, panel.page_rect, panel.panel_rect, panel.canvas
+
+        def tag(item, role):
+            item.setData(ROLE_KEY, role)
+            return item
+
+        outline = QPen(self._PAGE_OUTLINE)
+        outline.setCosmetic(True)
+        tag(scene.addRect(page, outline, QBrush(Qt.white)), "page_sheet").setZValue(-2)
+
+        outside = QPainterPath()
+        outside.addRect(page)
+        inner = QPainterPath()
+        inner.addRect(box)
+        shade = scene.addPath(outside.subtracted(inner), QPen(Qt.NoPen), QBrush(self._OUTSIDE_PANEL))
+        tag(shade, "panel_shade").setZValue(-1.5)
+
+        guide_pen = QPen(self._GUIDE, 1, Qt.DashLine)
+        guide_pen.setCosmetic(True)
+        publisher = canvas.preset.publisher if canvas.preset is not None else None
+        for width_mm, names in publisher_widths(publisher):
+            if width_mm >= canvas.page_width_mm - 1e-6:
+                continue
+            x = mm_to_pt(width_mm)
+            tag(scene.addLine(x, 0.0, x, page.height(), guide_pen), "guide").setZValue(-1)
+            # A short label of constant screen size, right of its line (left
+            # of it near the page edge, so the labels stay on the page and
+            # the view's fit is the page); the preset names in its tooltip.
+            label = scene.addSimpleText(f"{width_mm:g} mm")
+            label.setFlag(label.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            label.setBrush(QBrush(self._GUIDE))
+            font = label.font()
+            font.setPixelSize(10)
+            label.setFont(font)
+            label.setToolTip(" / ".join(names))
+            label.setPos(x, 0.0)
+            text_w = label.boundingRect().width()
+            dx = 3.0 if x + text_w + 6.0 < page.width() else -text_w - 3.0
+            label.setTransform(label.transform().fromTranslate(dx, 2))
+            tag(label, "guide_label").setZValue(-1)
+
+        panel_pen = QPen(ACCENT, 1, Qt.DashLine)
+        panel_pen.setCosmetic(True)
+        panel_outline = tag(scene.addRect(box, panel_pen), "panel_outline")
+        panel_outline.setZValue(10)
+
+        if not self._is_read_only():
+            handles = [PanelEdgeHandle(WIDTH, panel_outline, size_mm=canvas.panel_width_mm,
+                                       fit_height=canvas.panel_height_mm is None,
+                                       on_commit=self._on_panel_dragged)]
+            if canvas.panel_height_mm is not None:
+                handles.append(PanelEdgeHandle(HEIGHT, panel_outline, size_mm=canvas.panel_height_mm,
+                                               fit_height=False, on_commit=self._on_panel_dragged))
+            for handle in handles:
+                scene.addItem(tag(handle, "panel_handle"))
+
+        scene.setBackgroundBrush(QBrush(self._PAGE_SURROUND))
+        extent = page.united(box).united(scene.itemsBoundingRect())
+        pad = 0.04 * max(extent.width(), extent.height())
+        scene.setSceneRect(QRectF(extent).adjusted(-pad, -pad, pad, pad))
+
+    def _on_panel_dragged(self, axis: str, value_mm: float) -> None:
+        """A finished handle drag: applied after the mouse event returns (the
+        redraw replaces the scene holding the handle)."""
+        QTimer.singleShot(0, lambda: self.apply_panel_drag(axis, value_mm))
+
+    def apply_panel_drag(self, axis: str, value_mm: float) -> bool:
+        """Set the panel's width or height from a drag: one set_canvas, the
+        user's zoom and pan kept."""
+        project = self.current_project
+        canvas = project.panel.canvas if project is not None else None
+        if canvas is None:
+            return False
+        field = "panel_width_mm" if axis == WIDTH else "panel_height_mm"
+        what = "width" if axis == WIDTH else "height"
+        return self.set_canvas(canvas.model_copy(update={field: value_mm}),
+                               note=f"Panel {what} dragged to {value_mm:g} mm.", fit_view=False)
+
+    def _current_figure_panel(self):
+        held = getattr(self, "_figure_panel", None)
+        if held is None or held[0] is not self.current_project:
+            return None
+        return held[1]
+
+    UNRECOGNIZED_CANVAS_STATUS = ("Canvas not recognised: kept unchanged in project.json; "
+                                  "the figure is shown without a canvas")
+
+    def _warn_unrecognized_canvas(self, project) -> None:
+        """Once per project open: the stored canvas is of a shape this
+        version does not recognise (migrations.CanvasRepair)."""
+        if unrecognized_canvas(project) is None:
+            return
+        QMessageBox.warning(
+            self, "Canvas not recognised",
+            "This project's canvas was saved in a format this version of PysternBlot "
+            "does not recognise. The figure is shown without a canvas. The stored canvas "
+            "is kept unchanged in project.json until you choose Canvas… to replace it.",
+        )
+
+    def _update_canvas_status(self, panel) -> None:
+        if self.current_project is not None and unrecognized_canvas(self.current_project) is not None:
+            self.canvas_status_label.setText(self.UNRECOGNIZED_CANVAS_STATUS)
+            return
+        canvas = self.current_project.panel.canvas if self.current_project else None
+        height = panel.panel_height_mm if panel is not None else None
+        text = describe_canvas(canvas, height)
+        if canvas is not None and panel is not None and panel.images:
+            lowest = min(im.effective_ppi for im in panel.images)
+            text += f" · images at {lowest:.0f} ppi or more"
+        self.canvas_status_label.setText(text)
+
+    def open_canvas_dialog(self) -> None:
+        """Canvas… button: choose the canvas, applied as one user action:
+        set_canvas, then (if asked) the preset's font size."""
+        if not self.current_project:
+            QMessageBox.information(self, "No project", "Create or open a project first.")
+            return
+        if self._refuse_if_read_only("change its canvas"):
+            return
+        panel = self._current_figure_panel()
+        dlg = CanvasDialog(self.current_project.panel.canvas, parent=self,
+                           computed_height_mm=panel.panel_height_mm if panel is not None else None)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        canvas = dlg.result_canvas()
+        self.set_canvas(canvas)
+        if dlg.use_preset_fonts() and canvas is not None and canvas.preset is not None:
+            self.apply_preset_font_size(canvas.preset.font_size_pt, canvas.preset.name)
+
+    def set_canvas(self, canvas: Canvas | None, *, note: str | None = None,
+                   fit_view: bool = True) -> bool:
+        """Set, change or remove the panel's canvas: the single entry point
+        (the Canvas dialog, the panel's drag handles; a --canvas launch
+        option or an undo later).
+
+        One canvas_changed log entry (old -> new canvas, None = no canvas;
+        old = the stored value when it was a canvas this version does not
+        recognise, which this replaces), one save, then the figure is redrawn: fitted to the whole page
+        (fit_view), or keeping the user's zoom and pan (a drag; still fitted
+        while the view is in fit mode). Refused in read-only mode. Returns
+        False when nothing changed."""
+        project = self.current_project
+        if project is None:
+            return False
+        if self._refuse_if_read_only("change its canvas"):
+            return False
+        self._flush_gesture()
+        if canvas is not None:
+            canvas = Canvas.model_validate(canvas.model_dump())     # validated copy
+        old = project.panel.canvas
+        old_value = old.model_dump() if old is not None else None
+        new_value = canvas.model_dump() if canvas is not None else None
+        raw = unrecognized_canvas(project)
+        if raw is not None:
+            # Replacing (or removing) a stored canvas this version does not
+            # recognise: the log records the stored value.
+            old_value = raw
+        elif old_value == new_value:
+            return False
+        project.panel.canvas = canvas
+        repair = getattr(project, "_canvas_repair", None)
+        if repair is not None and repair.kind == UNRECOGNIZED:
+            project._canvas_repair = None
+        self.log_operation(
+            "canvas_changed",
+            target_type="panel",
+            target_id=project.project.id,
+            field="panel.canvas",
+            old_value=old_value,
+            new_value=new_value,
+            note=note,
+        )
+        self._save_project()
+        self._refresh_final_only(fit=fit_view)
+        return True
+
+    def apply_preset_font_size(self, pt: float, preset_name: str = "") -> int:
+        """Set every text of the figure to pt: the style's text and kDa label
+        sizes, and every protein label and legend row that has its own size.
+        One log entry per changed field (the operations the controls log),
+        one save. Returns the number of fields changed."""
+        project = self.current_project
+        if project is None or self._refuse_if_read_only("change its fonts"):
+            return 0
+        self._flush_gesture()
+        pt = float(pt)
+        pid = project.project.id
+        note = f"Set to the canvas preset's font size ({preset_name})." if preset_name else None
+        style = project.panel.style
+        changed = 0
+
+        def log(operation, target_type, target_id, field, old, asset_sha256=None, extra_note=None):
+            nonlocal changed
+            changed += 1
+            self.log_operation(
+                operation, target_type=target_type, target_id=target_id,
+                asset_sha256=asset_sha256, field=field, old_value=old, new_value=pt,
+                note=" ".join(n for n in (extra_note, note) if n) or None,
+            )
+
+        if float(style.font_size_pt) != pt:
+            old = float(style.font_size_pt)
+            style.font_size_pt = pt
+            log("style_font_size_changed", "project", pid, "panel.style.font_size_pt", old)
+        if float(style.kda_label_font_size_pt) != pt:
+            old = float(style.kda_label_font_size_pt)
+            style.kda_label_font_size_pt = pt
+            log("kda_label_font_size_changed", "project", pid, "panel.style.kda_label_font_size_pt", old)
+        for blot in project.panel.blots:
+            if blot.is_nir() and blot.channels:
+                for ch in sorted(blot.channels, key=lambda c: c.channel_index):
+                    label = ch.protein_label
+                    if label.font_size_pt is not None and float(label.font_size_pt) != pt:
+                        old = label.font_size_pt
+                        label.font_size_pt = pt
+                        i = ch.channel_index
+                        log("protein_font_size_changed", "blot", blot.id, "protein_label.font_size_pt",
+                            old, asset_sha256=ch.asset_sha256, extra_note=f"NIR channel {i} (Ch{i + 1}).")
+            else:
+                label = blot.protein_label
+                if label.font_size_pt is not None and float(label.font_size_pt) != pt:
+                    old = label.font_size_pt
+                    label.font_size_pt = pt
+                    log("protein_font_size_changed", "blot", blot.id, "protein_label.font_size_pt",
+                        old, asset_sha256=blot.asset_sha256)
+        legend = project.panel.legend
+        for name in ("upper_rows", "lower_rows"):
+            for i, row in enumerate(getattr(legend, name)):
+                if row.font_size_pt is not None and float(row.font_size_pt) != pt:
+                    old = row.font_size_pt
+                    row.font_size_pt = pt
+                    log("legend_row_font_size_changed", "panel", pid,
+                        f"panel.legend.{name}[{i}].font_size_pt", old)
+        if changed:
+            self._save_project()
+            self.legend_tab.reload_from_project()
+            self.refresh_previews("none")      # figure, Original Image labels, controls
+        return changed
 
     def _crop_log_value(self, blot: Blot):
         """(asset_sha256, crop, note, channel) as crop_committed logs it.
@@ -1688,9 +1972,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self._regenerate_crop_previews([blot])
 
         # Refresh ONLY the final result scene (avoid resetting the crop rect mid-drag)
-        panel_scene = build_panel_scene(self.current_project, self.workspace.root)
-        self.view.set_scene_keep_view(panel_scene)
-        self._update_scale_warnings()
+        self._show_figure()
 
     def _on_mw_label_size_changed(self, value: int):
         if not self.current_project:
@@ -1758,9 +2040,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
 
         self._regenerate_crop_previews(self.current_project.panel.blots)
 
-        panel_scene = build_panel_scene(self.current_project, self.workspace.root)
-        self.view.set_scene_keep_view(panel_scene)
-        self._update_scale_warnings()
+        self._show_figure()
 
     # -------------------------
     # Dropdown history manager
@@ -2014,8 +2294,12 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
 
     def _update_scale_warnings(self) -> None:
         """Show physical-scale warnings (mixed known/unknown pixel size,
-        overlay pixel-size mismatch) above the figure; non-blocking."""
+        overlay pixel-size mismatch) and the canvas warnings (canvas.py)
+        above the figure; non-blocking."""
         warnings = scale_warnings(self.current_project) if self.current_project else []
+        panel = self._current_figure_panel()
+        if panel is not None and self.current_project.panel.canvas is not None:
+            warnings = warnings + [w.message for w in panel.warnings]
         self.scale_warning_label.setText("\n".join(f"⚠ {w}" for w in warnings))
         self.scale_warning_label.setVisible(bool(warnings))
 
@@ -2087,12 +2371,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
             raise ValueError(f"refresh_previews: unknown regenerate scope {regenerate!r}")
 
         try:
-            panel_scene = build_panel_scene(self.current_project, self.workspace.root)
-            if panel_scene is None:
-                raise RuntimeError("build_panel_scene returned None (expected QGraphicsScene).")
-
-            self.view.set_scene_keep_view(panel_scene, force_fit=fit_figure)
-            self._update_scale_warnings()
+            self._show_figure(force_fit=fit_figure)
 
             prov_scene = self._build_provenance_scene_for_view()
             if prov_scene is None:

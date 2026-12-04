@@ -175,9 +175,10 @@ def _asset_member(workspace: Path, data: dict, sha: str) -> dict[str, Any]:
 def _log_chain(data: dict) -> dict[str, Any]:
     try:
         from .logchain import verify_log_chain
-        from .models import Project
+        from .migrations import project_from_dict
 
-        result = verify_log_chain(Project.model_validate(data))
+        # Migrated and with panel.canvas repaired, as PysternBlot loads it.
+        result = verify_log_chain(project_from_dict(data))
     except Exception:  # an invalid project still identifies its export
         return {"status": "unreadable"}
     return {

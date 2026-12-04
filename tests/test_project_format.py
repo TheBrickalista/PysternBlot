@@ -56,8 +56,9 @@ def _new_project_data(ws: Workspace) -> tuple[Path, dict]:
 
 class TestFormatVersion:
 
-    def test_current_version_is_1(self):
-        assert PROJECT_FORMAT_VERSION == 1
+    def test_current_version_is_2(self):
+        # 2 = panel.canvas; a project without a canvas is still written at 1.
+        assert PROJECT_FORMAT_VERSION == 2
 
     def test_missing_version_means_0(self):
         assert read_format_version({"project": {}}) == 0
@@ -65,13 +66,13 @@ class TestFormatVersion:
 
     def test_new_project_is_stamped(self, ws):
         _path, data = _new_project_data(ws)
-        assert data["project"]["format_version"] == PROJECT_FORMAT_VERSION
+        assert data["project"]["format_version"] == 1      # no canvas: the lowest format
 
     def test_migration_stamps_without_changing_anything_else(self):
         data = json.loads(FIXTURE.read_text(encoding="utf-8"))
         migrated, old = migrate_project_dict(data)
         assert old == 0
-        assert migrated["project"].pop("format_version") == 1
+        assert migrated["project"].pop("format_version") == PROJECT_FORMAT_VERSION
         assert migrated == data
         assert "format_version" not in data["project"]   # input untouched
 
@@ -89,7 +90,7 @@ class TestFormatVersion:
         path = _install(ws, json.loads(FIXTURE.read_text(encoding="utf-8")))
         ws.save_project(ws.load_project(str(path)))
         saved = json.loads(path.read_text(encoding="utf-8"))
-        assert saved["project"]["format_version"] == PROJECT_FORMAT_VERSION
+        assert saved["project"]["format_version"] == 1     # no canvas: the lowest format
         assert verify_log_chain(ws.load_project(str(path))).status == "ok"
 
 

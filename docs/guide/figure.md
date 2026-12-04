@@ -9,8 +9,9 @@ in the preview area below the controls.
 | Control | Function |
 |---|---|
 | **Outline** | Toggles a border around each panel |
-| **Width** | Sets the outline width (1–10) |
+| **Width** | Sets the outline width (1–10; with a canvas, 0.5 pt per step) |
 | **Refresh** | Regenerates the figure preview after changes |
+| **Canvas…** | Sets the panel's size in the final figure, on a reference page (see [Canvas](#canvas)) |
 
 Panels appear in the order the blots were imported. To reorder them, use the
 **Up** / **Down** buttons on the [Original Image tab](original-image.md), which
@@ -33,6 +34,70 @@ A warning appears above the figure when the panel mixes images with and without
 a known pixel size (those without one are shown 1:1 and may not match), or when
 a membrane overlay's pixel size differs from its blot's. These warnings are also
 listed in the integrity reports, with each blot's pixel size and scale factor.
+
+(canvas)=
+## Canvas: the panel's size in the final figure
+
+By default the figure's size follows its images: each crop is drawn at its
+native size, and the page is whatever the figure needs. **Canvas…** sets the
+size the panel will have in the final figure instead, so the exports can be
+placed in a manuscript at 100 %. It uses two sizes:
+
+- the **page**: a journal page, such as *Nature Portfolio*, *Nature double
+  column* (183 × 170 mm, the journal's width and maximum height), or a
+  **Custom** size;
+- the **panel**: the space this blot block takes in the final figure. Its
+  **Width** can be the full page width, one of the journal's other widths
+  (for Nature: 89, 120, 136 or 180 mm), or a value you type (**Custom**). Its
+  **Height** either fits the content (the default: it follows from the width)
+  or is **Fixed**. A new canvas starts at the journal's narrowest width.
+
+The panel is always drawn at the page's top-left. The page and the guides are
+a reference only and are never exported: every export contains the panel
+alone. [Pyblication](../concepts/pyblication-plugin.md) decides where the
+panel goes in the final figure.
+
+With a journal page its size is fixed and its rules apply, whatever the panel
+size. **Custom** lets you type the page size and has no journal rules.
+**No canvas** returns to the default.
+
+With a canvas:
+
+- the Figure tab shows the page as a white sheet. The panel is outlined in
+  blue at its top-left, the rest of the page is lightly shaded, and dashed
+  guides mark the journal's other widths, so you can see what share of the
+  final figure the panel takes. **Fit** (or a double-click) shows the whole
+  page;
+- a line above the figure gives the page, the panel and the lowest effective
+  resolution of the images, e.g. *Nature double column 183 × 170 mm · panel
+  89 × 47.3 mm (fit) · images at 310 ppi or more*;
+- drag the blue handle on the panel's right edge to change its width, or the
+  one on its bottom edge (fixed height only) to change its height, in 0.5 mm
+  steps. While you drag, only the outline moves (in fit mode the tag reminds
+  you that the height updates on release); when you release, the figure is
+  laid out again and the change is logged once;
+- text and lines are drawn at their true size: a 7 pt label prints at 7 pt,
+  image borders and ladder markers are 0.5 pt;
+- the blot images are all scaled by the same factor, so the figure fills the
+  panel's width (or fits its width and height, when the height is fixed).
+  Their pixels are never resampled: the effective resolution is what changes;
+- warnings appear above the figure when the images fall below the journal's
+  resolution (300 ppi for a custom page), when the panel is taller than the
+  page or the journal's maximum height, when it is wider than the page, when
+  the labels alone do not fit it, when a text size is outside the journal's
+  range, or when a line is thinner than its minimum;
+- **Export PDF**, **Export SVG** and **Send to Pyblication** produce a page of
+  exactly the panel's size; **Export PNG** renders it at the journal's dpi
+  (300 dpi for a custom page). Each export records the page, the panel, the
+  effective resolution of every image and the active warnings; the integrity
+  reports list them.
+
+**Use the preset's font size for all text** (off by default) sets the style,
+kDa label, protein label and legend row sizes to the journal's size (for
+example 7 pt for Nature). Each change is logged.
+
+The legend-zone PNG and the annotated context TIFF are not affected by the
+canvas: they stay in image pixels.
 
 ## Publication exports
 

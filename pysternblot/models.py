@@ -7,13 +7,17 @@
 
 from __future__ import annotations
 from typing import ClassVar, List, Optional, Dict, Literal, Any, Union
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 # On-disk format of project.json (ProjectMeta.format_version). A project
 # without the field predates versioning and is format 0. Bump this, and add
 # a step to migrations.MIGRATIONS, whenever a change would be misread by an
 # older PysternBlot: storage.load_project refuses formats newer than this.
-PROJECT_FORMAT_VERSION = 1
+#
+# A project is written at the lowest version that describes it
+# (migrations.required_format_version): format 2 only when it has a canvas,
+# so a project without one stays readable by a PysternBlot that knows 1.
+PROJECT_FORMAT_VERSION = 2
 
 
 class _Model(BaseModel):
@@ -301,6 +305,49 @@ class LaneLayout(_Model):
     n_lanes_manual: Optional[int] = None
     header_block: HeaderBlock
 
+class CanvasPreset(_Model):
+    """Snapshot of the journal preset a canvas was made from
+    (journal_presets.JournalPreset.snapshot): its rules (dpi, maximum
+    height, font range, minimum line) stay those of the day it was chosen,
+    whatever later corrections of the catalog say."""
+    name: str
+    publisher: Optional[str] = None
+    width_mm: float = Field(gt=0)
+    max_height_mm: float = Field(gt=0)
+    dpi: int = Field(ge=72)
+    font_family: str = "Arial"
+    font_size_pt: float = Field(gt=0)
+    font_min_pt: Optional[float] = None
+    font_max_pt: Optional[float] = None
+    min_line_pt: float = Field(gt=0)
+
+
+CANVAS_MIN_MM = 10.0
+CANVAS_MAX_MM = 2000.0
+
+
+class Canvas(_Model):
+    """The panel's place in the final figure (canvas.py, render.build_panel).
+
+    The page (page_width_mm x page_height_mm) is a reference only: a journal
+    page (preset's width x maximum height) or a custom size. It is drawn on
+    screen and never exported. The panel is the box the blot block takes in
+    the final figure, at the page's top-left: it is laid out in pt and is
+    what every export contains. panel_height_mm None = fit to content (the
+    height follows the layout at panel_width_mm); a number = fixed height.
+    preset None = a custom page (no journal rules); otherwise the preset's
+    rules apply whatever the panel size."""
+    preset: Optional[CanvasPreset] = None
+    page_width_mm: float = Field(ge=CANVAS_MIN_MM, le=CANVAS_MAX_MM)
+    page_height_mm: float = Field(ge=CANVAS_MIN_MM, le=CANVAS_MAX_MM)
+    panel_width_mm: float = Field(ge=CANVAS_MIN_MM, le=CANVAS_MAX_MM)
+    panel_height_mm: Optional[float] = Field(default=None, ge=CANVAS_MIN_MM, le=CANVAS_MAX_MM)
+
+    @property
+    def height_mode(self) -> str:
+        return "fit" if self.panel_height_mm is None else "fixed"
+
+
 class Panel(_Model):
     style: Style = Style()
     lane_layout: LaneLayout
@@ -313,6 +360,9 @@ class Panel(_Model):
     # then every blot is drawn 1:1 and the template is in native pixels.
     crop_template: CropTemplate = Field(default_factory=CropTemplate)
     reference_pixel_size_um: Optional[float] = None
+    # Opt-in final size (format 2). None: the figure's size follows its
+    # images, exactly as before canvases existed.
+    canvas: Optional[Canvas] = None
 
 class SaturationStats(_Model):
     # Union (not float): uint sources must keep serializing as an int, exactly
@@ -382,4 +432,8 @@ class Project(_Model):
     marker_sets: List[MarkerSet] = Field(default_factory=list)
     panel: Panel
     operation_log: List[OperationLogEntry] = Field(default_factory=list)
+    # Not a field (never saved): a panel.canvas that loading repaired
+    # (migrations.CanvasRepair), until it is logged (converted) or replaced
+    # (unrecognised, kept on disk as it was).
+    _canvas_repair: Any = PrivateAttr(default=None)
 

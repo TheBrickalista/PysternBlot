@@ -301,6 +301,9 @@ class _ProjectIOMixin:
         update_send = getattr(self, "_update_send_state", None)
         if update_send is not None:
             update_send()      # Send to Pyblication: only for the --project project
+        warn_canvas = getattr(self, "_warn_unrecognized_canvas", None)
+        if warn_canvas is not None:
+            warn_canvas(project)
         return True
 
     def _end_editing(self) -> None:

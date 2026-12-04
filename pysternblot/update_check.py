@@ -174,8 +174,17 @@ def is_update_available(current: str, latest: str) -> bool:
 
 def build_ssl_context() -> ssl.SSLContext:
     """Verify against certifi's CA bundle explicitly: a frozen bundle cannot
-    rely on the OS trust store being visible to its embedded OpenSSL."""
-    import certifi
+    rely on the OS trust store being visible to its embedded OpenSSL.
+
+    certifi is a declared dependency (bundled in the app). Run in an
+    environment that lacks it (installed without its dependencies), the
+    check falls back to the system trust store instead of reporting a
+    certificate problem; a failure there is still a TLS failure."""
+    try:
+        import certifi
+    except ImportError:
+        _log.info("certifi is not installed; the update check uses the system trust store.")
+        return ssl.create_default_context()
     return ssl.create_default_context(cafile=certifi.where())
 
 

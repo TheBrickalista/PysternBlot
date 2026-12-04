@@ -264,7 +264,12 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, 
   controls.
 - **`export_mixin.py`** — PNG/PDF/SVG/TIFF and integrity-report exports, with a
   pre-export 8-bit warning.
-- **`legend_tab.py`** — standalone legend-editing widget.
+- **`legend_tab.py`** — standalone legend-editing widget. It compares the
+  legend with its last committed state on each committed edit, and
+  `take_edits()` gives the log entries (`legend_mode_changed`,
+  `legend_rows_resized`, `legend_row_changed`). `MainWindow._on_legend_changed`
+  logs them, then saves. A row's font spin goes through the gesture committer
+  (`legend_row_font_size_changed`).
 
 ## Integrity reporting (`integrity.py`)
 
@@ -375,6 +380,65 @@ Pyblication. The contract is Pyblication's `docs/plugin-protocol.md`
 - Exports are on disk with their log entry before the export dialog reports
   success (every export handler logs, then `_save_project()`, then shows the
   message); `tests/test_pyblication_ui.py` checks this for PNG, PDF and SVG.
+- **`open_project_send` / `open_project_live`** add `--export-to`, and
+  `--preview-to`, `--link` and `--canvas` for the live link. `provenance` is
+  accepted and ignored. `describe()["live_link"]` is 1; the plugin protocol
+  stays 1.
+
+## Keep this version and the live link
+
+- **Keep** (`_ExportMixin.keep_version`) is the single path for the button,
+  the toolbar action and the socket's `keep`. It runs the checks (read-only,
+  the `--project` project is current, the target is missing or a previous
+  export of this project), `_final_panel()` (every crop cache regenerated),
+  the 8-bit warning, the atomic write (`_write_scene_pdf_atomic`, guard
+  re-checked before `os.replace`), `_log_export` and a save. It returns a
+  `KeepResult`:
+  - interactive (the button): dialogs as for an export, and the 8-bit warning
+    via `exec()`;
+  - from the socket: no dialog but the 8-bit warning, opened with `open()`
+    (window-modal, no nested event loop) after raising the window. The reply
+    goes out from the box's `finished` signal.
+
+  `send_to_pyblication`, `send_to_pyblication_btn` / `_action`,
+  `enable_send_to_pyblication` and `SendRefused` are aliases kept for
+  compatibility.
+- **`live_link.py`** (no Qt): line framing with the 64 KiB cap
+  (`LineBuffer`), request validation, replies and events, the `--canvas`
+  option (`parse_canvas_option`, `resolve_canvas` against the journal
+  catalog, `canvas_matches`), and `render_key`.
+- **`render_key`** is the preview's de-dup key, a SHA-256 over everything
+  `build_panel` reads:
+  - `project.panel`, `project.assets` and `project.marker_sets`;
+  - the contents of each included row's `preview_crop_*.tif`, or the
+    original's sha when the cache is missing.
+
+  It does not cover the operation log or the project metadata, so a Keep
+  (which logs and saves, and rewrites identical caches) never triggers a
+  preview.
+- **`ui/live_link.py`** (`LiveLink`, owned by `MainWindow._live_link`):
+  - the 500 ms single-shot preview timer, restarted from `_show_figure`;
+  - `write_preview`: `build_panel` on the current caches, then the atomic
+    writer with a no-op guard. It is not logged;
+  - the `QLocalServer` (`UserAccessOption`), one client at a time, and the
+    events. Before `listen`, a short connect attempt checks the name.
+    `UserAccessOption` makes Qt on Unix rename its socket over the name,
+    which would silently replace a live server. If someone answers, the name
+    is left alone and the session runs without the socket. Otherwise a stale
+    file blocking `listen` is removed (`removeServer`) and `listen` is
+    retried once.
+
+  Hooks: `_show_figure` → `schedule()`, `_set_read_only` →
+  `read_only_changed()`, `closeEvent` → `close()` (the closing event).
+- **Launch** (`main.check_live_options`, pure; `app.apply_launch_options`):
+  combination rules, one launch dialog, stderr, then the canvas question
+  (`offer_requested_canvas` → `set_canvas`), then `start_live_link`.
+- The **preview equals Keep** only if the on-screen refresh keeps the crop
+  caches current. `tests/test_live_preview.py` checks it after one edit of
+  each kind: crop, rotation, kDa label, protein label, legend text, legend
+  row font, outline, canvas, and handle release.
+- `tools/live_link_probe.py` (not packaged) plays Pyblication's part for
+  hand tests.
 
 ## Test data
 

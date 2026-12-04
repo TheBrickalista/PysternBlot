@@ -236,6 +236,9 @@ class _ProjectIOMixin:
             self.workspace.read_only_ids.discard(pid)
         self._read_only_notice_shown = False
         self._update_read_only_indicator()
+        live = getattr(self, "_live_link", None)
+        if live is not None:
+            live.read_only_changed(project, read_only)
 
     def _update_read_only_indicator(self) -> None:
         read_only = self._is_read_only()

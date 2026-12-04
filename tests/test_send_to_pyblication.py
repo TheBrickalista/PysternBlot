@@ -227,8 +227,8 @@ class TestActionVisibility:
         try:
             _p, error = main_module.check_export_to("rel.pdf", "p1")
             app_module.apply_launch_options(win, None, None, error)
-            assert [d for d in dialogs if d[1] == "Send to Pyblication"] == [
-                ("warning", "Send to Pyblication", error)]
+            assert [d for d in dialogs if d[1] == "Opened from Pyblication"] == [
+                ("warning", "Opened from Pyblication", error)]
             assert not win.send_to_pyblication_action.isVisible()
         finally:
             win.close()
@@ -279,7 +279,7 @@ class TestSend:
             str(win.workspace.projects_dir / project.project.id / "project.json"))
         assert _exports(saved)[-1].new_value["sha256"] == _sha(target)
         # Status bar, no modal dialog.
-        assert win.statusBar().currentMessage() == "Sent to Pyblication: blot.pdf"
+        assert win.statusBar().currentMessage() == "Kept this version: blot.pdf"
         assert dialogs == []
 
         monkeypatch.setenv(paths.WORKSPACE_ENV, str(win.workspace.root))
@@ -364,7 +364,7 @@ class TestOverwriteGuard:
         assert target.read_bytes() == before
         assert _exports(project) == []
         assert _no_parts(target.parent)
-        assert ("warning", "Not sent to Pyblication",
+        assert ("warning", "Not kept",
                 f"{target} exists and wasn't exported from this project; not overwritten."
                 ) in dialogs
 
@@ -412,8 +412,8 @@ class TestOverwriteGuard:
         assert target.read_bytes() == b"%PDF-1.4 written by someone else meanwhile"
         assert _no_parts(target.parent)
         assert len(_exports(project)) == n
-        assert ("warning", "Not sent to Pyblication",
-                f"{target} changed while sending; not overwritten.") in dialogs
+        assert ("warning", "Not kept",
+                f"{target} changed while keeping; not overwritten.") in dialogs
 
     def test_appeared_between_render_and_replace_is_refused(self, sending, dialogs, monkeypatch):
         win, project, target = sending

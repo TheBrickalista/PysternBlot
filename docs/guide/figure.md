@@ -86,7 +86,7 @@ With a canvas:
   page or the journal's maximum height, when it is wider than the page, when
   the labels alone do not fit it, when a text size is outside the journal's
   range, or when a line is thinner than its minimum;
-- **Export PDF**, **Export SVG** and **Send to Pyblication** produce a page of
+- **Export PDF**, **Export SVG** and **Keep this version** produce a page of
   exactly the panel's size; **Export PNG** renders it at the journal's dpi
   (300 dpi for a custom page). Each export records the page, the panel, the
   effective resolution of every image and the active warnings; the integrity
@@ -132,3 +132,17 @@ recorded hash.
 If any blot in the project was imported from an 8-bit source, a warning is shown
 before export, reminding you to disclose the bit depth in any journal submission.
 ```
+
+## Opened from Pyblication
+
+When [Pyblication](../concepts/pyblication-plugin.md) opens a project for a
+panel, a **Keep this version** button appears next to **Export PDF** and in
+the toolbar. It writes the final PDF to the panel file Pyblication watches,
+records it as an export, and saves the project. "Kept HH:MM:SS · name ·
+sha…" stays in the status bar until the next Keep.
+
+With the live link, Pyblication also shows a live preview of the panel,
+updated about half a second after each change. The status bar shows the
+preview's state. If Pyblication asks for a canvas that differs from the
+project's, PysternBlot asks once whether to use it. Your answer is recorded
+like any canvas change.

@@ -116,9 +116,15 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.setCentralWidget(central)
         self._read_only_holder = None
         self._read_only_notice_shown = False
-        # Send to Pyblication: set by enable_send_to_pyblication() only.
+        # Keep this version (--export-to): set by enable_keep() only.
         self._send_project_id = None
         self._export_to = None
+        self._keeping = False
+        self._keep_question = None      # the 8-bit box of a live-link Keep
+        self._last_kept = None          # {sha256, path, timestamp_utc}
+        # Live link (--preview-to, --link): set by start_live_link() only.
+        self._live_link = None
+        self._canvas_request_error = None
         # Edit locks are released on close; atexit covers other exits.
         atexit.register(self.workspace.release_all_locks)
 
@@ -392,11 +398,13 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.export_pdf_btn.clicked.connect(self.export_final_pdf)
         final_top.addWidget(self.export_pdf_btn)
 
-        # Shown only when launched with --export-to (enable_send_to_pyblication).
-        self.send_to_pyblication_btn = QPushButton("Send to Pyblication")
-        self.send_to_pyblication_btn.clicked.connect(self.send_to_pyblication)
-        self.send_to_pyblication_btn.setVisible(False)
-        final_top.addWidget(self.send_to_pyblication_btn)
+        # Shown only when launched with --export-to (enable_keep).
+        self.keep_btn = QPushButton("Keep this version")
+        self.keep_btn.clicked.connect(self.keep_this_version)
+        self.keep_btn.setVisible(False)
+        final_top.addWidget(self.keep_btn)
+        # Kept for compatibility: the button was "Send to Pyblication".
+        self.send_to_pyblication_btn = self.keep_btn
 
         self.export_svg_btn = QPushButton("Export SVG")
         self.export_svg_btn.clicked.connect(self.export_final_svg)
@@ -938,6 +946,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         # Legend tab
         self.legend_tab = LegendTab()
         self.legend_tab.changed.connect(self._on_legend_changed)
+        self.legend_tab.font_size_edited.connect(self._on_legend_font_size_edited)
         self.tabs.addTab(self.legend_tab, "Legend")
 
         self.tabs.addTab(lib, "Preferences")
@@ -1343,29 +1352,92 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         a_import_lib.triggered.connect(self.import_library)
         tb.addAction(a_import_lib)
 
-        # Shown only when launched with --export-to (enable_send_to_pyblication).
+        # Shown only when launched with --export-to (enable_keep).
         self._send_separator = tb.addSeparator()
         self._send_separator.setVisible(False)
-        self.send_to_pyblication_action = QAction("Send to Pyblication", self)
-        self.send_to_pyblication_action.triggered.connect(self.send_to_pyblication)
-        self.send_to_pyblication_action.setVisible(False)
-        tb.addAction(self.send_to_pyblication_action)
+        self.keep_action = QAction("Keep this version", self)
+        self.keep_action.triggered.connect(self.keep_this_version)
+        self.keep_action.setVisible(False)
+        tb.addAction(self.keep_action)
+        # Kept for compatibility: the action was "Send to Pyblication".
+        self.send_to_pyblication_action = self.keep_action
 
     # ------------------------------------------------------------------
-    # Send to Pyblication (--project ID --export-to PATH)
+    # Keep this version (--project ID --export-to PATH) and the live link
     # ------------------------------------------------------------------
 
-    def enable_send_to_pyblication(self, project_id: str, export_to: str) -> None:
-        """Show "Send to Pyblication" (toolbar and Final Result tab), writing
+    def enable_keep(self, project_id: str, export_to: str) -> None:
+        """Show "Keep this version" (toolbar and Final Result tab), writing
         the final PDF to export_to. It is enabled only while project_id is the
         current project: another project opened in this window must never be
-        sent to this panel's file."""
+        kept to this panel's file."""
         self._send_project_id = project_id
         self._export_to = str(export_to)
+        if getattr(self, "keep_status_label", None) is None:
+            # In the status bar, created only here: without --export-to the
+            # window has no status bar until a message needs one, as before.
+            # The last Keep, until the next one (_show_kept), and the live
+            # preview's state (ui/live_link.py). Hidden until used.
+            self.keep_status_label = QLabel()
+            self.keep_status_label.setVisible(False)
+            self.statusBar().addPermanentWidget(self.keep_status_label)
+            self.live_link_label = QLabel()
+            self.live_link_label.setVisible(False)
+            self.statusBar().addPermanentWidget(self.live_link_label)
         self._send_separator.setVisible(True)
-        self.send_to_pyblication_action.setVisible(True)
-        self.send_to_pyblication_btn.setVisible(True)
+        self.keep_action.setVisible(True)
+        self.keep_btn.setVisible(True)
         self._update_send_state()
+
+    # Kept for compatibility: the name from when the action was "Send to Pyblication".
+    def enable_send_to_pyblication(self, project_id: str, export_to: str) -> None:
+        self.enable_keep(project_id, export_to)
+
+    def start_live_link(self, preview_to: str, link: str) -> None:
+        """--preview-to and --link: the socket server named link, and the
+        live preview written to preview_to (first one now). Needs
+        enable_keep first."""
+        from .live_link import LiveLink
+
+        if self._live_link is not None:
+            self._live_link.close()
+        self._live_link = LiveLink(self, Path(preview_to), link)
+        self._live_link.start()
+
+    def note_canvas_request_error(self, error: str) -> None:
+        """A --canvas that was not applied: the status bar says why, and the
+        live link's replies carry canvas_request {ok: false, detail}."""
+        self._canvas_request_error = error
+        self.statusBar().showMessage(error, 30000)
+
+    def offer_requested_canvas(self, canvas) -> bool:
+        """A valid --canvas: if it differs from the project's canvas (preset
+        name, page size, panel size), ask once whether to use it. Yes: one
+        set_canvas (logged). Not asked in read-only mode, nor when the
+        project Pyblication named is not open. Returns True if applied."""
+        from ..live_link import canvas_matches
+
+        project = self.current_project
+        if project is None or project.project.id != self._send_project_id:
+            return False
+        if self._is_read_only() or canvas_matches(project.panel.canvas, canvas):
+            return False
+        panel = self._current_figure_panel()
+        current = describe_canvas(project.panel.canvas,
+                                  panel.panel_height_mm if panel is not None else None)
+        answer = QMessageBox.question(
+            self, "Canvas requested by Pyblication",
+            "Pyblication asks for this canvas:\n"
+            f"    {describe_canvas(canvas)}\n\n"
+            "The project's canvas is:\n"
+            f"    {current}\n\n"
+            "Use the canvas Pyblication asks for? (The change is recorded in the "
+            "project's log; No keeps the project as it is.)",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        )
+        if answer != QMessageBox.Yes:
+            return False
+        return self.set_canvas(canvas, note="Requested by Pyblication at launch")
 
     def _update_send_state(self) -> None:
         if not getattr(self, "_export_to", None):
@@ -1374,7 +1446,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         enabled = current == self._send_project_id
         tip = (f"Write the final PDF to {self._export_to}" if enabled
                else f"Only for project {self._send_project_id}, which Pyblication opened")
-        for widget in (self.send_to_pyblication_action, self.send_to_pyblication_btn):
+        for widget in (self.keep_action, self.keep_btn):
             widget.setEnabled(enabled)
             widget.setToolTip(tip)
 
@@ -1615,10 +1687,31 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self._update_gamma_badge()
 
     def _on_legend_changed(self):
+        """A committed Legend tab edit: one log entry per change (mode, row
+        count, row), then one save."""
         if not self.current_project:
             return
+        pid = self.current_project.project.id
+        for edit in self.legend_tab.take_edits():
+            self.log_operation(
+                edit["operation"], target_type="project", target_id=pid,
+                field=edit["field"], old_value=edit["old_value"],
+                new_value=edit["new_value"],
+            )
         self._save_project()
         self._refresh_final_only(fit=True)
+
+    def _on_legend_font_size_edited(self, section: str, index: int, old, new):
+        """A tick of a legend row's font spin box: the screen follows, one
+        log entry and one save per gesture."""
+        if not self.current_project:
+            return
+        self._gesture_committer.update(
+            ("legend_row_font_size_changed", "project", self.current_project.project.id,
+             f"panel.legend.{section}_rows[{index}].font_size_pt", None),
+            old, new,
+        )
+        self._gesture_committer.request_redraw(lambda: self._refresh_final_only(fit=False))
 
     def _refresh_final_only(self, fit: bool = True):
         if not self.current_project:
@@ -1653,6 +1746,8 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.view.set_scene_keep_view(scene, force_fit=force_fit)
         self._update_canvas_status(panel)
         self._update_scale_warnings()
+        if self._live_link is not None:
+            self._live_link.schedule()      # the live preview, 500 ms after the last redraw
 
     def _decorate_canvas_page(self, panel) -> None:
         """View-only items, tagged with their role in data(ROLE_KEY):
@@ -3209,6 +3304,9 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
     def closeEvent(self, event):
         # Quitting right after a change: commit the pending gesture first.
         self._flush_gesture()
+        if self._live_link is not None:
+            self._live_link.close()         # the closing event, then the server stops
+            self._live_link = None
         self._end_editing()
         super().closeEvent(event)
 

@@ -37,6 +37,18 @@ from pysternblot.ui import project_io_mixin as project_io_mixin_module
 from pysternblot.ui.export_mixin import _ExportMixin
 from pysternblot.ui.project_io_mixin import _ProjectIOMixin
 
+# These tests drive the dialogs for real, so they opt out of the suite's
+# modal guard (tests/conftest.py) for the dialogs they open. The originals
+# are captured at import, before any fixture patches them.
+_REAL_EXEC = QMessageBox.exec
+_REAL_CRITICAL = QMessageBox.critical
+
+
+@pytest.fixture(autouse=True)
+def _real_message_boxes(monkeypatch):
+    monkeypatch.setattr(QMessageBox, "exec", _REAL_EXEC)
+    monkeypatch.setattr(QMessageBox, "critical", _REAL_CRITICAL)
+
 
 @pytest.fixture(scope="session")
 def qapp():

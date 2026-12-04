@@ -13,19 +13,35 @@ from .widgets import EditableHistoryCombo
 from ..models import LegendRow
 from ..render import _contiguous_runs, derive_lane_groups
 
+SECTIONS = ("upper", "lower")
+
+
+def _rows_dump(rows) -> list[dict]:
+    return [r.model_dump(mode="json") for r in rows]
+
+
 class LegendTab(QWidget):
     """
     Legend tab editor:
     - top controls: mode, # upper rows, # lower rows
     - row editors: left + N cells + right + per-row N
-    - emits changed() whenever it updates the project
+    - emits changed() whenever an edit is committed (a pick, editing finished
+      or focus out on a text, a step of a count or group spin box; never per
+      keystroke); take_edits() then gives the log entries for it, computed
+      against the legend as last committed
+    - emits font_size_edited(section, index, old, new) on every tick of a
+      row's font spin box (the window logs it once per gesture)
     """
     changed = Signal()
+    font_size_edited = Signal(str, int, object, object)
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self._project = None
+        # The legend as last committed (dump), and the edits since then.
+        self._committed: dict | None = None
+        self._edits: list[dict] = []
         self._get_suggestions = lambda: []
         self._add_suggestion = lambda s: None
 
@@ -92,6 +108,8 @@ class LegendTab(QWidget):
             return
 
         leg = self._project.panel.legend
+        self._committed = leg.model_dump(mode="json")
+        self._edits = []
 
         # set top controls without triggering rebuild loops
         self.mode_combo.blockSignals(True)
@@ -147,6 +165,7 @@ class LegendTab(QWidget):
                     get_suggestions=self._get_suggestions,
                     add_suggestion=self._add_suggestion,
                     on_row_changed=lambda: self._commit_and_emit(),
+                    on_font_size_changed=self._font_callback("upper", i),
                     show_parent=(1 <= i < last_parent_row),
                 )
                 self._upper_row_widgets.append(w)
@@ -161,6 +180,7 @@ class LegendTab(QWidget):
                     get_suggestions=self._get_suggestions,
                     add_suggestion=self._add_suggestion,
                     on_row_changed=lambda: self._commit_and_emit(),
+                    on_font_size_changed=self._font_callback("lower", i),
                 )
                 self._lower_row_widgets.append(w)
                 self.inner_layout.addWidget(w)
@@ -204,14 +224,67 @@ class LegendTab(QWidget):
         while len(rows) > n:
             rows.pop()
 
+    def _font_callback(self, section: str, index: int):
+        def on_font(old, new):
+            if self._committed is not None:
+                rows = self._committed[f"{section}_rows"]
+                if index < len(rows):
+                    rows[index]["font_size_pt"] = new
+            self.font_size_edited.emit(section, index, old, new)
+        return on_font
+
     def _commit_and_emit(self):
-        # Row editors directly mutate the row models; we just notify.
+        # Row editors directly mutate the row models; record what changed
+        # since the last commit, then notify.
+        self._record_edits()
         self.changed.emit()
+
+    def _record_edits(self) -> None:
+        if not self._project:
+            return
+        now = self._project.panel.legend.model_dump(mode="json")
+        before, self._committed = self._committed, now
+        if before is None:
+            return
+        if before.get("mode") != now.get("mode"):
+            self._edits.append({
+                "operation": "legend_mode_changed",
+                "field": "panel.legend.mode",
+                "old_value": before.get("mode"),
+                "new_value": now.get("mode"),
+            })
+        for section in SECTIONS:
+            key = f"{section}_rows"
+            old_rows, new_rows = before.get(key) or [], now.get(key) or []
+            if old_rows == new_rows:
+                continue
+            if len(old_rows) != len(new_rows):
+                self._edits.append({
+                    "operation": "legend_rows_resized",
+                    "field": f"panel.legend.{key}",
+                    "old_value": old_rows,
+                    "new_value": new_rows,
+                })
+                continue
+            for i, (old, new) in enumerate(zip(old_rows, new_rows)):
+                if old != new:
+                    self._edits.append({
+                        "operation": "legend_row_changed",
+                        "field": f"panel.legend.{key}[{i}]",
+                        "old_value": old,
+                        "new_value": new,
+                    })
+
+    def take_edits(self) -> list[dict]:
+        """The log entries for the edits committed since the last call
+        (keys: operation, field, old_value, new_value)."""
+        edits, self._edits = self._edits, []
+        return edits
 
 
 class LegendRowEditor(QFrame):
     def __init__(self, title: str, row: LegendRow, get_suggestions, add_suggestion, on_row_changed,
-                 show_parent: bool = False):
+                 show_parent: bool = False, on_font_size_changed=None):
         super().__init__()
         self.show_parent = bool(show_parent)
         self.setFrameShape(QFrame.StyledPanel)
@@ -221,6 +294,8 @@ class LegendRowEditor(QFrame):
         self.get_suggestions = get_suggestions
         self.add_suggestion = add_suggestion
         self.on_row_changed = on_row_changed
+        # (old, new) on every tick of the font spin box; logged per gesture.
+        self.on_font_size_changed = on_font_size_changed
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(10, 8, 10, 10)
@@ -442,8 +517,12 @@ class LegendRowEditor(QFrame):
         self.on_row_changed()
 
     def _on_font_size_changed(self, value: float):
+        old = self.row.font_size_pt
         self.row.font_size_pt = float(value)
-        self.on_row_changed()
+        if self.on_font_size_changed is None:
+            self.on_row_changed()
+        else:
+            self.on_font_size_changed(old, float(value))
 
     def _on_group_spin_changed(self, _value: int):
         self._sync_from_widgets()

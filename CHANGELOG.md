@@ -23,9 +23,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   the project behind a panel). Without it the app starts as before.
 - **`PYSTERNBLOT_WORKSPACE`** environment variable: use another workspace
   folder instead of `~/.pysternblot`.
-- **Send to Pyblication (`--export-to <path>`).** Started by Pyblication with
-  `--project <id> --export-to <panel>.pdf`, PysternBlot shows a **Send to
-  Pyblication** button, in the toolbar and next to **Export PDF**. The button
+- **Keep this version (`--export-to <path>`).** Started by Pyblication with
+  `--project <id> --export-to <panel>.pdf`, PysternBlot shows a **Keep this
+  version** button, in the toolbar and next to **Export PDF**. The button
   is enabled while that project is open.
   - It writes the final PDF to that path, the file Pyblication watches.
   - The write is atomic (`.<name>.part`, fsync, rename), so the file is never
@@ -33,15 +33,46 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   - It replaces only a previous export of this project, and checks again
     right before the rename.
   - It is logged as a `final_pdf` export and the project is saved, as with
-    Export PDF. The status bar confirms it.
+    Export PDF. The status bar confirms it, and "Kept HH:MM:SS · name · sha…"
+    stays there until the next Keep.
   - It is refused in read-only mode.
   - An invalid `--export-to` (not absolute, not `.pdf`, folder missing, or
     without `--project`) is ignored, with one message saying why.
 
   The plugin's `describe()` gains `open_project_send(project_id,
-  project_path, export_to)`, an optional extension of protocol 1 that
-  launches PysternBlot with `--export-to`. Without the option, nothing
-  changes.
+  project_path, export_to, provenance=None)`, an optional extension of
+  protocol 1 that launches PysternBlot with `--export-to`. Without the
+  option, nothing changes. (The button was called **Send to Pyblication**
+  during development. The old names stay as aliases.)
+- **Live link with Pyblication (`--preview-to <file> --link <name>`,
+  optional `--canvas <json>`).** The plugin's `open_project_live` (announced
+  as `describe()["live_link"] == 1`; plugin protocol still 1) starts
+  PysternBlot with:
+  - **A live preview.** The panel is rewritten to the preview file 500 ms
+    after the last change: the same figure and writer as Keep, written
+    atomically, and not recorded in the project. A first preview is written
+    at launch, and one after a canvas change or a handle release. A preview
+    is skipped when the figure's inputs have not changed. It is only for that
+    project and never in read-only mode.
+  - **A local socket** (one client, user-only access, newline-separated JSON,
+    64 KiB lines): `ping`, `status`, `keep` (the same action as the button,
+    replying with the file's path, SHA-256, size, and the canvas and panel the
+    export recorded), and the events `closing` and `read_only`. A `keep` that
+    meets the 8-bit warning raises the window and replies once you have
+    answered. If Pyblication disconnects, PysternBlot stays open, the preview
+    stops, and Keep still works.
+  - **`--canvas`.** If the requested canvas differs from the project's,
+    PysternBlot asks once whether to use it. The change is logged. A request
+    it cannot apply is reported in the status bar and in the replies.
+
+  Options that are ignored are explained in one dialog and on stderr. See
+  "Live link protocol" in the docs. Without these options, nothing changes.
+- **Every Legend tab edit is logged.** The mode, the row counts, and each
+  committed change to a row are now recorded in the operation log, with
+  their values before and after. A text edit counts as committed on Return,
+  on picking a suggestion, or on leaving the field; typing alone is not
+  recorded. A row's font size is recorded once per adjustment of the spin box.
+  Before, these edits were saved without a log entry.
 - **Canvas: the panel at its final size, on a reference page.** A new
   **Canvas…** button on the Figure tab sets two sizes:
   - the **page**: a journal page from a preset (57 presets from 20

@@ -25,17 +25,26 @@ Guarantees:
 * No Qt: this module imports only the standard library and PysternBlot's
   pydantic models and log chain, so Pyblication's headless CLI can load it.
 * Read-only: identify() reads project.json files and hashes files; it never
-  writes to the workspace. open_project() and open_project_send() only
-  launch the app.
+  writes to the workspace. open_project(), open_project_send() and
+  open_project_live() only launch the app.
 
-Optional extension (not part of protocol 1; Pyblication ignores keys it does
-not know, so PROTOCOL stays 1):
+Optional extensions (not part of protocol 1; Pyblication ignores keys it
+does not know, so PROTOCOL stays 1):
 
-* ``open_project_send(project_id, project_path, export_to)``: launch
-  PysternBlot like ``open_project``, with ``--export-to export_to`` appended.
-  The app then shows "Send to Pyblication", which writes the final PDF to
-  export_to (atomically; it only replaces a previous export of that
-  project), so the file Pyblication watches gets a new version.
+* ``open_project_send(project_id, project_path, export_to, provenance=None)``:
+  launch PysternBlot like ``open_project``, with ``--export-to export_to``
+  appended. The app then shows "Keep this version", which writes the final
+  PDF to export_to (atomically; it only replaces a previous export of that
+  project), so the file Pyblication watches gets a new version. provenance
+  (what identify() returned for the panel's current file) is accepted and
+  ignored.
+* ``open_project_live(project_id, project_path, export_to, provenance=None,
+  *, preview_to, link, canvas=None)`` (``describe()["live_link"] == 1``):
+  open_project_send plus the live link: a live preview written to
+  preview_to after every change, and a local socket named link on which
+  Pyblication can ask for status and Keep. canvas (a dict, see the spec)
+  asks for a canvas at launch. Specified in PysternBlot's
+  docs/live-link-protocol.md.
 """
 
 from __future__ import annotations
@@ -53,6 +62,7 @@ from . import __version__
 from .paths import WORKSPACE_ENV, default_workspace
 
 PROTOCOL = 1
+LIVE_LINK = 1   # docs/live-link-protocol.md; the plugin protocol stays 1
 _CHUNK = 1 << 20
 
 
@@ -66,6 +76,8 @@ def describe() -> dict[str, Any]:
         "identify": identify,
         "open_project": open_project,
         "open_project_send": open_project_send,
+        "open_project_live": open_project_live,
+        "live_link": LIVE_LINK,
     }
 
 
@@ -245,10 +257,18 @@ def identify(export_path: str) -> dict[str, Any] | None:
 # -- open_project -------------------------------------------------------------------
 
 
-def _command(project_id: str, export_to: str | None = None) -> list[str]:
+def _command(project_id: str, export_to: str | None = None, *,
+             preview_to: str | None = None, link: str | None = None,
+             canvas: dict | None = None) -> list[str]:
     cmd = [sys.executable, "-m", "pysternblot", "--project", project_id]
     if export_to is not None:
         cmd += ["--export-to", str(export_to)]
+    if preview_to is not None:
+        cmd += ["--preview-to", str(preview_to)]
+    if link is not None:
+        cmd += ["--link", str(link)]
+    if canvas is not None:
+        cmd += ["--canvas", json.dumps(canvas, separators=(",", ":"))]
     return cmd
 
 
@@ -259,11 +279,28 @@ def open_project(project_id: str, project_path: str | None) -> None:
     _launch(_command(project_id), project_path)
 
 
-def open_project_send(project_id: str, project_path: str | None, export_to: str) -> None:
-    """open_project, plus --export-to export_to: the app offers "Send to
-    Pyblication", writing the final PDF to export_to (optional extension,
-    see the module docstring)."""
+def open_project_send(project_id: str, project_path: str | None, export_to: str,
+                      provenance: dict | None = None) -> None:
+    """open_project, plus --export-to export_to: the app offers "Keep this
+    version", writing the final PDF to export_to (optional extension, see
+    the module docstring). provenance is ignored."""
     _launch(_command(project_id, export_to), project_path)
+
+
+def open_project_live(project_id: str, project_path: str | None, export_to: str,
+                      provenance: dict | None = None, *, preview_to: str, link: str,
+                      canvas: dict | None = None) -> None:
+    """open_project_send plus the live link: --preview-to preview_to, --link
+    link and, if given, --canvas (compact JSON). The app checks them and
+    explains in a dialog any it ignored. provenance is ignored. Raises
+    ValueError for an empty preview_to or link, or a canvas that is not a
+    dict (nothing is launched)."""
+    if not preview_to or not link:
+        raise ValueError("open_project_live needs preview_to and link.")
+    if canvas is not None and not isinstance(canvas, dict):
+        raise ValueError("canvas must be a dict (docs/live-link-protocol.md).")
+    _launch(_command(project_id, export_to, preview_to=preview_to, link=link, canvas=canvas),
+            project_path)
 
 
 def _launch(cmd: list[str], project_path: str | None) -> None:

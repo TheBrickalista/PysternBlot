@@ -12,6 +12,8 @@ import os
 import re
 import shutil
 import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox, QGraphicsScene
 from PySide6.QtGui import QPainter, QImage, QImageWriter, QPdfWriter, QPageSize, QPen
@@ -269,12 +271,35 @@ def canvas_provenance(panel: PanelRender, *, png_dpi: int | None = None) -> dict
     return extra
 
 
-class SendRefused(RuntimeError):
-    """Send to Pyblication declined to overwrite the target file."""
+class KeepRefused(RuntimeError):
+    """Keep this version declined to overwrite the target file."""
+
+
+# Kept for compatibility: the name from when the action was "Send to Pyblication".
+SendRefused = KeepRefused
+
+
+@dataclass
+class KeepResult:
+    """The outcome of Keep this version. ok: the file was written, logged
+    (export_generated with its sha256) and the project saved. Otherwise
+    reason is one of live_link.KEEP_REASONS and detail says why. canvas and
+    panel: as in the export_generated entry (None without a canvas)."""
+    ok: bool
+    reason: str | None = None
+    detail: str = ""
+    path: str | None = None
+    sha256: str | None = None
+    size: int | None = None
+    canvas: dict | None = None
+    panel: dict | None = None
 
 
 def _fsync_file(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
+    """Flush a written file to disk (export and live preview). Opened
+    read-write: on Windows, fsync (_commit) needs a handle with write access;
+    a read-only one fails or does nothing."""
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
     try:
         os.fsync(fd)
     finally:
@@ -298,7 +323,7 @@ def _write_scene_pdf_atomic(scene, rect: QRectF, path: Path, may_replace, *,
     file: render to ".<name>.part" in the same folder (Pyblication's watcher
     ignores dot-files and .part files), fsync it, check may_replace(path)
     once more, os.replace it onto path, then fsync the folder (POSIX).
-    may_replace raises SendRefused if path changed meanwhile. On any failure
+    may_replace raises KeepRefused if path changed meanwhile. On any failure
     the temp file is removed and path is left as it was. exact_page: rect is
     a canvas panel, written at its exact size (_write_canvas_pdf)."""
     tmp = path.parent / f".{path.name}.part"
@@ -426,6 +451,12 @@ class _ExportMixin:
         """Show pre-export warning if any blot is from an 8-bit source. Returns True to proceed."""
         if not self._has_8bit_blots():
             return True
+        msg, proceed_btn = self._make_8bit_box()
+        msg.exec()
+        return msg.clickedButton() is proceed_btn
+
+    def _make_8bit_box(self):
+        """(the 8-bit warning box, its Proceed button)."""
         msg = QMessageBox(self)
         msg.setIcon(QMessageBox.Warning)
         msg.setWindowTitle("8-bit source images detected")
@@ -439,16 +470,23 @@ class _ExportMixin:
         )
         proceed_btn = msg.addButton("Proceed with export", QMessageBox.AcceptRole)
         msg.addButton("Cancel", QMessageBox.RejectRole)
-        msg.exec()
-        return msg.clickedButton() is proceed_btn
+        return msg, proceed_btn
 
     def _final_panel(self) -> PanelRender | None:
         """The final figure, laid out for export (render.build_panel), or
         None after saying why. The rect it is exported at is
         panel.export_rect: the canvas page, else the items' bounds."""
+        panel, problem = self._build_final_panel()
+        if problem is not None:
+            kind, title, text = problem
+            getattr(QMessageBox, kind)(self, title, text)
+        return panel
+
+    def _build_final_panel(self):
+        """(panel, None), or (None, (QMessageBox kind, title, text)): what
+        _final_panel does, without showing anything."""
         if not self.current_project:
-            QMessageBox.information(self, "No project", "Create or open a project first.")
-            return None
+            return None, ("information", "No project", "Create or open a project first.")
 
         # build_panel reads the cached preview_crop_*.tif files and does not
         # regenerate them. Rebuild every blot's crops from the model first,
@@ -458,15 +496,13 @@ class _ExportMixin:
         self._regenerate_crop_previews(self.current_project.panel.blots)
         panel = build_panel(self.current_project, self.workspace.root)
         if panel is None or panel.scene is None:
-            QMessageBox.critical(self, "Export error", "Could not build final result scene.")
-            return None
+            return None, ("critical", "Export error", "Could not build final result scene.")
 
         rect = panel.export_rect
         if not rect.isValid() or rect.isNull() or panel.scene.itemsBoundingRect().isNull():
-            QMessageBox.critical(self, "Export error", "Final result scene is empty.")
-            return None
+            return None, ("critical", "Export error", "Final result scene is empty.")
 
-        return panel
+        return panel, None
 
     def _final_scene_and_rect(self):
         """(scene, rect) of _final_panel(), or (None, None)."""
@@ -635,8 +671,10 @@ class _ExportMixin:
         QMessageBox.information(self, "Exported", f"Saved PDF:\n{path}\nSHA-256: {sha[:12]}…")
 
     # ------------------------------------------------------------------
-    # Send to Pyblication (--export-to): the final PDF, written to the path
-    # Pyblication watches for this panel.
+    # Keep this version (--export-to): the final PDF, written to the path
+    # Pyblication watches for this panel. From the button and toolbar
+    # (interactive: dialogs as for an export) or from the live link
+    # (ui/live_link.py: no dialog but the 8-bit question, a reply instead).
     # ------------------------------------------------------------------
 
     def _is_previous_export(self, path: Path) -> bool:
@@ -653,71 +691,203 @@ class _ExportMixin:
                 return True
         return False
 
+    def keep_this_version(self):
+        """The Keep this version button and toolbar action."""
+        self.keep_version(interactive=True)
+
+    # Kept for compatibility: the action was "Send to Pyblication".
     def send_to_pyblication(self):
+        self.keep_this_version()
+
+    def keep_version(self, *, interactive: bool = True, on_done=None) -> KeepResult | None:
         """What export_final_pdf does, without the file dialog: the PDF goes
-        to the --export-to path, written atomically, logged as a final_pdf
-        export and followed by a save. Confirmed in the status bar."""
-        export_to = getattr(self, "_export_to", None)
-        if not export_to:
-            return
-        if self._refuse_if_read_only("send it to Pyblication"):
-            return
-        self._flush_gesture()   # export the committed state, after its log entry
-        if not self.current_project:
-            QMessageBox.information(self, "No project", "Create or open a project first.")
-            return
-        if self.current_project.project.id != getattr(self, "_send_project_id", None):
-            QMessageBox.warning(
-                self, "Send to Pyblication",
-                f"Only project {self._send_project_id}, which Pyblication opened, "
-                "can be sent to this panel.",
-            )
-            return
-        path = Path(export_to)
+        to the --export-to path, written atomically (only over a previous
+        export of this project), logged as a final_pdf export and followed
+        by a save. Confirmed in the status bar, where the last Keep stays.
+
+        interactive (the button): refusals and errors are shown in dialogs,
+        as for an export, and the 8-bit warning waits (exec). Otherwise (a
+        keep request on the live link) nothing is shown but the 8-bit
+        warning, opened without blocking after raising the window; failures
+        go to the status bar. on_done(KeepResult) is called once, when the
+        Keep has finished; the result is also returned when that happens
+        before keep_version returns (always, when interactive), else None.
+        Without --export-to, an interactive call does nothing at all."""
+        if not getattr(self, "_export_to", None):
+            result = KeepResult(False, "error", "Keep this version is not available "
+                                "(PysternBlot was not opened with --export-to).")
+            if not interactive and on_done is not None:
+                on_done(result)
+            return None if interactive else result
+        if getattr(self, "_keeping", False):
+            result = KeepResult(False, "busy", "A Keep is already in progress.")
+            if on_done is not None:
+                on_done(result)
+            return result
+        self._keeping = True
+        state = {"result": None}
+
+        def finish(result: KeepResult) -> KeepResult:
+            self._keeping = False
+            state["result"] = result
+            if not interactive and not result.ok and result.reason != "cancelled":
+                self.statusBar().showMessage(
+                    f"Keep this version (requested by Pyblication) failed: {result.detail}", 15000)
+            if on_done is not None:
+                on_done(result)
+            return result
 
         try:
-            if not self._is_previous_export(path):
-                raise SendRefused(f"{path} exists and wasn't exported from this project; "
-                                  "not overwritten.")
-        except SendRefused as e:
-            QMessageBox.warning(self, "Not sent to Pyblication", str(e))
-            return
-        except OSError as e:
-            QMessageBox.critical(self, "Send error", f"Could not read {path}:\n{e}")
-            return
+            refused = self._keep_checks(interactive)
+            if refused is not None:
+                return finish(refused)
+            if interactive:
+                panel = self._final_panel()
+                if panel is None:
+                    return finish(KeepResult(False, "error", "Could not build the final figure."))
+                if not self._warn_8bit_export():
+                    return finish(KeepResult(False, "cancelled", "8-bit warning cancelled."))
+                return finish(self._keep_write(panel, interactive=True))
+            if not self._has_8bit_blots():
+                return finish(self._keep_build_and_write())
 
-        panel = self._final_panel()
+            def answered(proceed: bool) -> None:
+                if not proceed:
+                    finish(KeepResult(False, "cancelled",
+                                      "The 8-bit warning was cancelled in PysternBlot."))
+                    return
+                try:
+                    finish(self._keep_build_and_write())
+                except Exception as e:  # noqa: BLE001 (never leave _keeping set)
+                    finish(KeepResult(False, "error", f"Unexpected error: {e}"))
+            self._ask_8bit_without_blocking(answered)
+            return state["result"]
+        except Exception:
+            self._keeping = False
+            raise
+
+    def _ask_8bit_without_blocking(self, answered) -> None:
+        """The 8-bit warning for a Keep requested on the live link: raise
+        the window, open the box (window-modal, no nested event loop) and
+        call answered(proceed) when the user has answered."""
+        msg, proceed_btn = self._make_8bit_box()
+        self._keep_question = msg
+
+        def done(_code: int) -> None:
+            self._keep_question = None
+            proceed = msg.clickedButton() is proceed_btn
+            msg.deleteLater()
+            answered(proceed)
+
+        msg.finished.connect(done)
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        msg.open()
+
+    def _keep_checks(self, interactive: bool) -> KeepResult | None:
+        """None if the Keep may go on, else why not (shown when interactive)."""
+        if self._is_read_only():
+            if interactive:
+                self._refuse_if_read_only("keep this version")
+            return KeepResult(False, "read_only", "The project is open read-only in PysternBlot.")
+        self._flush_gesture()   # keep the committed state, after its log entry
+        bound = getattr(self, "_send_project_id", None)
+        if not self.current_project:
+            if interactive:
+                QMessageBox.information(self, "No project", "Create or open a project first.")
+            return KeepResult(False, "error", f"Project {bound} is not open in PysternBlot "
+                              "(no project is open).")
+        if self.current_project.project.id != bound:
+            if interactive:
+                QMessageBox.warning(
+                    self, "Keep this version",
+                    f"Only project {bound}, which Pyblication opened, can be kept to this panel.",
+                )
+            return KeepResult(False, "error", f"Project {bound} is not the current project in "
+                              f"PysternBlot ({self.current_project.project.id} is open).")
+        path = Path(self._export_to)
+        try:
+            if not self._is_previous_export(path):
+                raise KeepRefused(f"{path} exists and wasn't exported from this project; "
+                                  "not overwritten.")
+        except KeepRefused as e:
+            if interactive:
+                QMessageBox.warning(self, "Not kept", str(e))
+            return KeepResult(False, "refused", str(e))
+        except OSError as e:
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not read {path}:\n{e}")
+            return KeepResult(False, "error", f"Could not read {path}: {e}")
+        return None
+
+    def _keep_build_and_write(self) -> KeepResult:
+        """The live link's Keep after its checks: build, then write. The
+        project is checked again (the 8-bit question may have been open)."""
+        refused = self._keep_checks(False)
+        if refused is not None:
+            return refused
+        panel, problem = self._build_final_panel()
         if panel is None:
-            return
-        if not self._warn_8bit_export():
-            return
+            return KeepResult(False, "error", problem[2])
+        return self._keep_write(panel, interactive=False)
+
+    def _keep_write(self, panel: PanelRender, *, interactive: bool) -> KeepResult:
+        path = Path(self._export_to)
 
         def may_replace(target: Path) -> None:
             if not self._is_previous_export(target):
-                raise SendRefused(f"{target} changed while sending; not overwritten.")
+                raise KeepRefused(f"{target} changed while keeping; not overwritten.")
 
         try:
             _write_scene_pdf_atomic(panel.scene, panel.export_rect, path, may_replace,
                                     exact_page=panel.canvas is not None)
-        except SendRefused as e:
-            QMessageBox.warning(self, "Not sent to Pyblication", str(e))
-            return
+        except KeepRefused as e:
+            if interactive:
+                QMessageBox.warning(self, "Not kept", str(e))
+            return KeepResult(False, "refused", str(e))
         except (OSError, PdfPageBoxError) as e:
-            QMessageBox.critical(self, "Send error", f"Could not write {path}:\n{e}")
-            return
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not write {path}:\n{e}")
+            return KeepResult(False, "error", f"Could not write {path}: {e}")
 
+        extra = canvas_provenance(panel) if panel.canvas is not None else None
         try:
-            self._log_export(
+            sha = self._log_export(
                 str(path), fmt="pdf", field="final_pdf",
-                target_id=self.current_project.project.id,
-                extra=canvas_provenance(panel) if panel.canvas is not None else None,
+                target_id=self.current_project.project.id, extra=extra,
             )
         except OSError as e:
-            QMessageBox.critical(self, "Send error", f"Could not verify the sent PDF:\n{e}")
-            return
+            if interactive:
+                QMessageBox.critical(self, "Keep error", f"Could not verify the kept PDF:\n{e}")
+            return KeepResult(False, "error", f"Could not verify the written PDF: {e}")
         self._save_project()
 
-        self.statusBar().showMessage(f"Sent to Pyblication: {path.name}", 10000)
+        size = path.stat().st_size
+        when = datetime.now(UTC).replace(microsecond=0)
+        self._last_kept = {"sha256": sha, "path": str(path), "timestamp_utc": when.isoformat()}
+        self._show_kept(path, sha, when)
+        live = getattr(self, "_live_link", None)
+        if live is not None:
+            live.after_keep()
+        return KeepResult(
+            True, path=str(path), sha256=sha, size=size,
+            canvas=extra["canvas"] if extra else None,
+            panel=extra["panel"] if extra else None,
+        )
+
+    def _show_kept(self, path: Path, sha: str, when: datetime) -> None:
+        """The confirmation: a status message, and a label that stays in the
+        status bar until the next Keep."""
+        self.statusBar().showMessage(f"Kept this version: {path.name}", 10000)
+        label = getattr(self, "keep_status_label", None)
+        if label is not None:
+            local = when.astimezone().strftime("%H:%M:%S")
+            label.setText(f"Kept {local} · {path.name} · {sha[:8]}…")
+            label.setToolTip(f"Last kept version: {path}\nSHA-256 {sha}")
+            label.setVisible(True)
 
     def export_final_svg(self):
         if self._refuse_if_read_only("export from it"):

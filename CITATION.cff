@@ -11,8 +11,8 @@ authors:
     orcid: "https://orcid.org/0000-0001-9756-2082"
 repository-code: "https://github.com/TheBrickalista/PysternBlot"
 license: GPL-3.0-only
-version: 1.3.0
-date-released: "2026-11-17"
+version: 1.4.0
+date-released: "2026-12-06"
 doi: 10.5281/zenodo.20185279
 abstract: >
   PysternBlot is a GPLv3 Python GUI application for building

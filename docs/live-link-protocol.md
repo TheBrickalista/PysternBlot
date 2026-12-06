@@ -207,7 +207,7 @@ Invalid requests get a reply with `reason: "error"`:
 
 ```json
 {"v": 1, "id": 2, "ok": true,
- "app": "PysternBlot", "version": "1.3.0", "protocol": 1,
+ "app": "PysternBlot", "version": "1.4.0", "protocol": 1,
  "project_id": "proj_…", "project_open": true,
  "project_name": "Western blots", "read_only": false,
  "canvas": {"preset": "Nature double column",

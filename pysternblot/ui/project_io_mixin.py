@@ -20,6 +20,7 @@ import json, zipfile
 
 import numpy as np
 
+from .. import overlay_display
 from ..models import Blot, AssetEntry, OperationLogEntry, SaturationStats
 from ..image_utils import (
     is_jpeg,
@@ -307,7 +308,52 @@ class _ProjectIOMixin:
         warn_canvas = getattr(self, "_warn_unrecognized_canvas", None)
         if warn_canvas is not None:
             warn_canvas(project)
+        if not read_only:
+            self._initialize_overlay_displays(project)
         return True
+
+    # ------------------------------------------------------------------
+    # The membrane overlay's own display settings (overlay_display.py)
+    # ------------------------------------------------------------------
+
+    def _initialize_overlay_display(self, project, blot, *, note: str) -> bool:
+        """Set blot.display.overlay_* from the overlay's automatic levels and
+        log one overlay_display_initialized entry (old: the previous values
+        if they were set, else None). False (nothing changed) if the overlay
+        cannot be read."""
+        values = overlay_display.auto_display(project, blot, self.workspace.root)
+        if values is None:
+            return False
+        old = (overlay_display.record(blot.display)
+               if overlay_display.is_initialised(blot.display) else None)
+        for field, value in values.items():
+            setattr(blot.display, field, value)
+        self.log_operation(
+            "overlay_display_initialized",
+            target_type="blot",
+            target_id=blot.id,
+            asset_sha256=blot.asset_sha256,
+            field="display.overlay_display",
+            old_value=old,
+            new_value=values,
+            note=note,
+        )
+        return True
+
+    def _initialize_overlay_displays(self, project) -> None:
+        """Opening a project made before overlays had their own display
+        settings: initialise them for every blot with an overlay (one log
+        entry per blot, system-initiated), then save once. Not called in
+        read-only mode (rendering then uses the automatic values unsaved)."""
+        changed = False
+        for blot in project.panel.blots:
+            if blot.overlay_asset_sha256 and not overlay_display.is_initialised(blot.display):
+                changed |= self._initialize_overlay_display(
+                    project, blot,
+                    note=("Initialised automatically on opening a project made before "
+                          "the overlay had its own display settings."))
+        if changed:
+            self._save_project()
 
     def _end_editing(self) -> None:
         """Quitting: release every edit lock this window holds."""
@@ -917,6 +963,10 @@ class _ProjectIOMixin:
                 new_value=digest,
                 note=f"Overlay source: {path}",
             )
+
+            # The overlay's own display, from its own intensities (logged).
+            self._initialize_overlay_display(
+                self.current_project, blot, note="Automatic levels at overlay import.")
 
             # Optional: force overlay visible immediately
             blot.display.overlay_visible = True

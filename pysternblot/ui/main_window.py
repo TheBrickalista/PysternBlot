@@ -28,6 +28,7 @@ from ..journal_presets import publisher_widths
 from ..physical_scale import scale_warnings
 from ..image_utils import get_bit_depth, load_image_as_uint16
 from ..integrity import SATURATION_SOLID_PIXEL_THRESHOLD
+from .. import overlay_display
 from ..models import (
     Blot,
     Canvas,
@@ -843,6 +844,80 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         row3.addStretch(1)
         display_body_l.addLayout(row3)
 
+        # Row 4: the membrane overlay's own display (overlay_display.py);
+        # enabled only when the blot has an overlay.
+        row4 = QHBoxLayout()
+        row4.setSpacing(10)
+
+        ov_lbl = QLabel("Overlay Min")
+        ov_lbl.setMinimumWidth(45)
+        row4.addWidget(ov_lbl)
+
+        self.overlay_black_slider = QSlider(Qt.Horizontal)
+        self.overlay_black_slider.setRange(0, 65535)
+        self.overlay_black_slider.setFixedWidth(120)
+        self.overlay_black_slider.valueChanged.connect(self._on_overlay_black_changed)
+        self.overlay_black_slider.sliderReleased.connect(self._flush_gesture)
+        row4.addWidget(self.overlay_black_slider)
+
+        self.overlay_black_edit = QLineEdit("0")
+        self.overlay_black_edit.setFixedWidth(52)
+        self.overlay_black_edit.setAlignment(Qt.AlignRight)
+        self.overlay_black_edit.setValidator(QIntValidator(0, 65535))
+        self.overlay_black_edit.editingFinished.connect(self._on_overlay_black_edited)
+        row4.addWidget(self.overlay_black_edit)
+
+        row4.addWidget(QLabel("Max"))
+        self.overlay_white_slider = QSlider(Qt.Horizontal)
+        self.overlay_white_slider.setRange(0, 65535)
+        self.overlay_white_slider.setValue(65535)
+        self.overlay_white_slider.setFixedWidth(120)
+        self.overlay_white_slider.valueChanged.connect(self._on_overlay_white_changed)
+        self.overlay_white_slider.sliderReleased.connect(self._flush_gesture)
+        row4.addWidget(self.overlay_white_slider)
+
+        self.overlay_white_edit = QLineEdit("65535")
+        self.overlay_white_edit.setFixedWidth(52)
+        self.overlay_white_edit.setAlignment(Qt.AlignRight)
+        self.overlay_white_edit.setValidator(QIntValidator(0, 65535))
+        self.overlay_white_edit.editingFinished.connect(self._on_overlay_white_edited)
+        row4.addWidget(self.overlay_white_edit)
+
+        row4.addWidget(QLabel("Gamma"))
+        self.overlay_gamma_slider = QSlider(Qt.Horizontal)
+        self.overlay_gamma_slider.setRange(10, 300)
+        self.overlay_gamma_slider.setValue(100)
+        self.overlay_gamma_slider.setFixedWidth(90)
+        self.overlay_gamma_slider.valueChanged.connect(self._on_overlay_gamma_changed)
+        self.overlay_gamma_slider.sliderReleased.connect(self._flush_gesture)
+        row4.addWidget(self.overlay_gamma_slider)
+
+        self.overlay_gamma_lbl = QLabel("1.00")
+        self.overlay_gamma_lbl.setMinimumWidth(32)
+        row4.addWidget(self.overlay_gamma_lbl)
+
+        self.overlay_invert_cb = QCheckBox("Invert")
+        self.overlay_invert_cb.toggled.connect(self._on_overlay_invert_toggled)
+        row4.addWidget(self.overlay_invert_cb)
+
+        self.overlay_auto_btn = QPushButton("Auto")
+        self.overlay_auto_btn.setToolTip(
+            "Set the overlay's levels from its own intensities, sampled at the "
+            "current crop (membrane white, markers dark). Recorded in the log.")
+        self.overlay_auto_btn.clicked.connect(self._on_overlay_auto)
+        row4.addWidget(self.overlay_auto_btn)
+
+        row4.addStretch(1)
+        display_body_l.addLayout(row4)
+        self._overlay_display_widgets = (
+            self.overlay_black_slider, self.overlay_black_edit, self.overlay_white_slider,
+            self.overlay_white_edit, self.overlay_gamma_slider, self.overlay_invert_cb,
+            self.overlay_auto_btn, ov_lbl,
+        )
+        self._overlay_bit_depths: dict[str, int] = {}
+        for widget in self._overlay_display_widgets:
+            widget.setEnabled(False)
+
         hist_header = QHBoxLayout()
         hist_header.addStretch(1)
         self.hist_log_cb = QCheckBox("Log scale")
@@ -1497,6 +1572,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self._update_prov_label()
         blot = self._get_active_blot()
         if not blot:
+            self._sync_overlay_display_controls(None)
             return
 
         self._rebuild_nir_channel_selector(blot)
@@ -1611,6 +1687,8 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
 
         self.overlay_cb.blockSignals(False)
         self.alpha_slider.blockSignals(False)
+
+        self._sync_overlay_display_controls(blot)
 
         self.border_cb.blockSignals(True)
         self.border_width_spin.blockSignals(True)
@@ -2370,6 +2448,177 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         )
         # Only the Original Image view draws the overlay (render.py, setOpacity).
         self._gesture_committer.request_redraw(self._refresh_provenance_only)
+
+    # ------------------------------------------------------------------
+    # The membrane overlay's own display (blot.display.overlay_*)
+    # ------------------------------------------------------------------
+
+    def _overlay_channel_index(self, blot):
+        return self._active_nir_channel if blot.is_nir() else None
+
+    def _overlay_max_value(self, blot) -> int:
+        """255 for an 8-bit overlay source, else 65535 (as the blot's Min/Max)."""
+        sha = blot.overlay_asset_sha256
+        if sha not in self._overlay_bit_depths:
+            self._overlay_bit_depths[sha] = overlay_display.overlay_bit_depth(self.workspace.root, sha)
+        return 255 if self._overlay_bit_depths[sha] == 8 else 65535
+
+    def _sync_overlay_display_controls(self, blot) -> None:
+        has_overlay = bool(blot is not None and getattr(blot, "overlay_asset_sha256", None))
+        for widget in self._overlay_display_widgets:
+            widget.setEnabled(has_overlay)
+        if not has_overlay:
+            return
+        black, white, gamma, invert = overlay_display.display_values(
+            self.current_project, blot, self.workspace.root, self._overlay_channel_index(blot))
+        max_value = self._overlay_max_value(blot)
+        widgets = (self.overlay_black_slider, self.overlay_white_slider,
+                   self.overlay_gamma_slider, self.overlay_invert_cb)
+        for widget in widgets:
+            widget.blockSignals(True)
+        try:
+            for slider, edit in ((self.overlay_black_slider, self.overlay_black_edit),
+                                 (self.overlay_white_slider, self.overlay_white_edit)):
+                slider.setRange(0, max_value)
+                edit.setValidator(QIntValidator(0, max_value))
+            self.overlay_black_slider.setValue(int(black))
+            self.overlay_white_slider.setValue(int(white))
+            self.overlay_black_edit.setText(str(int(black)))
+            self.overlay_white_edit.setText(str(int(white)))
+            self.overlay_gamma_slider.setValue(round(float(gamma) * 100.0))
+            self.overlay_gamma_lbl.setText(f"{float(gamma):.2f}")
+            self.overlay_invert_cb.setChecked(bool(invert))
+        finally:
+            for widget in widgets:
+                widget.blockSignals(False)
+
+    def _overlay_edit_blot(self):
+        """The active blot if its overlay display can be edited. Fields still
+        unset (a read-only open, or an overlay that could not be read when
+        the project was opened) are first initialised, logged, so a single
+        edit never leaves the others unset."""
+        blot = self._get_active_blot()
+        if blot is None or not self.current_project or not blot.overlay_asset_sha256:
+            return None
+        if not overlay_display.is_initialised(blot.display):
+            self._flush_gesture()
+            if not self._initialize_overlay_display(
+                    self.current_project, blot,
+                    note="Initialised on the first edit of the overlay's display."):
+                return None
+            self._save_project()
+        return blot
+
+    def _set_overlay_field(self, blot, operation: str, field: str, new, source,
+                           *, at_once: bool = False) -> None:
+        old = getattr(blot.display, field)
+        if old == new:
+            return
+        setattr(blot.display, field, new)
+        self._gesture_committer.update(
+            (operation, "blot", blot.id, f"display.{field}", None),
+            old, new, asset_sha256=blot.asset_sha256, source=source,
+        )
+        # Only the Original Image view draws the overlay.
+        self._gesture_committer.request_redraw(self._refresh_provenance_only)
+        if at_once:
+            self._flush_gesture()
+
+    def _set_overlay_level(self, which: str, value: int, *, at_once: bool = False) -> None:
+        """Min stays below Max: the moved control is held one step short of
+        the other (the other level is never changed by it)."""
+        blot = self._overlay_edit_blot()
+        if blot is None:
+            self._sync_overlay_display_controls(self._get_active_blot())
+            return
+        d = blot.display
+        if which == "black":
+            value = max(0, min(int(value), int(d.overlay_levels_white) - 1))
+            slider, edit = self.overlay_black_slider, self.overlay_black_edit
+        else:
+            value = min(self.overlay_white_slider.maximum(),
+                        max(int(value), int(d.overlay_levels_black) + 1))
+            slider, edit = self.overlay_white_slider, self.overlay_white_edit
+        slider.blockSignals(True)
+        slider.setValue(value)
+        slider.blockSignals(False)
+        edit.setText(str(value))
+        self._set_overlay_field(blot, "overlay_levels_changed", f"overlay_levels_{which}",
+                                value, slider, at_once=at_once)
+
+    def _on_overlay_black_changed(self, value: int) -> None:
+        self._set_overlay_level("black", value)
+
+    def _on_overlay_white_changed(self, value: int) -> None:
+        self._set_overlay_level("white", value)
+
+    def _on_overlay_black_edited(self) -> None:
+        try:
+            value = int(self.overlay_black_edit.text())
+        except ValueError:
+            return
+        self._set_overlay_level("black", value, at_once=True)
+
+    def _on_overlay_white_edited(self) -> None:
+        try:
+            value = int(self.overlay_white_edit.text())
+        except ValueError:
+            return
+        self._set_overlay_level("white", value, at_once=True)
+
+    def _on_overlay_gamma_changed(self, value: int) -> None:
+        blot = self._overlay_edit_blot()
+        if blot is None:
+            return
+        gamma = float(value) / 100.0
+        self.overlay_gamma_lbl.setText(f"{gamma:.2f}")
+        self._set_overlay_field(blot, "overlay_levels_changed", "overlay_levels_gamma",
+                                gamma, self.overlay_gamma_slider)
+
+    def _on_overlay_invert_toggled(self, checked: bool) -> None:
+        blot = self._overlay_edit_blot()
+        if blot is None:
+            return
+        self._set_overlay_field(blot, "overlay_invert_changed", "overlay_invert",
+                                bool(checked), self.overlay_invert_cb, at_once=True)
+
+    def _on_overlay_auto(self) -> None:
+        """Recompute the overlay's levels from the current crop: one
+        overlay_levels_auto entry per field that changes, one save."""
+        blot = self._get_active_blot()
+        if blot is None or not self.current_project or not blot.overlay_asset_sha256:
+            return
+        if self._is_read_only():
+            self.statusBar().showMessage(
+                "This project is open read-only: the overlay's levels are not changed.", 10000)
+            return
+        self._flush_gesture()
+        values = overlay_display.auto_display(
+            self.current_project, blot, self.workspace.root, self._overlay_channel_index(blot))
+        if values is None:
+            self.statusBar().showMessage("The overlay image could not be read.", 10000)
+            return
+        changed = False
+        for field, new in values.items():
+            old = getattr(blot.display, field)
+            if old == new:
+                continue
+            setattr(blot.display, field, new)
+            self.log_operation(
+                "overlay_levels_auto",
+                target_type="blot",
+                target_id=blot.id,
+                asset_sha256=blot.asset_sha256,
+                field=f"display.{field}",
+                old_value=old,
+                new_value=new,
+                note="Automatic levels from the overlay, sampled at the current crop.",
+            )
+            changed = True
+        if changed:
+            self._save_project()
+            self._refresh_provenance_only()
+        self._sync_overlay_display_controls(blot)
 
     def _regenerate_crop_previews(self, blots) -> None:
         """Rebuild the cached native-pixel crop previews (all channels for NIR).

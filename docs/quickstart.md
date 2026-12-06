@@ -112,7 +112,9 @@ original source data is always preserved.
 **Overlay (ECL + membrane only):** The **Overlay** checkbox and **Alpha** slider
 are available for Cytiva ImageQuant acquisitions where the ECL signal and the
 membrane image were acquired simultaneously in separate channels. This lets you
-visualise both channels superimposed while annotating.
+visualise both channels superimposed while annotating. The overlay darkens
+the image (Multiply blend) and has its own **Overlay Min / Max / Gamma /
+Invert** row, set automatically at import; **Auto** sets it again.
 
 ## 4. Define your crop region
 

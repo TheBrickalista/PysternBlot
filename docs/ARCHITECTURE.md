@@ -35,7 +35,7 @@ Project
     ├── reference_pixel_size_um (Optional[float]) — finest scaling pixel size
     ├── blots: list[Blot]
     │   ├── crop (Crop: x, y — position only; w/h kept for backward compat)
-    │   ├── display (DisplaySettings: levels, invert, rotation, flips, overlay)
+    │   ├── display (DisplaySettings: levels, invert, rotation, flips, overlay + its own levels)
     │   ├── protein_label
     │   ├── ladder (Blot-level calibration)
     │   ├── overlay_ladder (optional OverlayLadder)

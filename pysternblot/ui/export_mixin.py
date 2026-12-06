@@ -961,10 +961,13 @@ class _ExportMixin:
 
         margin = 40
 
+        # Rendered in ARGB32 premultiplied, where QPainter supports the
+        # membrane overlay's Multiply composition, then saved as RGB888 as
+        # before.
         img = QImage(
             int(rect.width() + 2 * margin),
             int(rect.height() + 2 * margin),
-            QImage.Format_RGB888,
+            QImage.Format_ARGB32_Premultiplied,
         )
         img.fill(Qt.white)
 
@@ -982,6 +985,7 @@ class _ExportMixin:
         scene.render(painter, target, rect)
         painter.end()
 
+        img = img.convertToFormat(QImage.Format_RGB888)
         if not img.save(path, "TIFF"):
             raise RuntimeError(f"Could not save TIFF:\n{path}")
 

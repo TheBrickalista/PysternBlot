@@ -166,8 +166,34 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   the lock: the library, the Pyblication plugin and `.pbarchive` export ignore
   it, and it is never archived. See "Several PysternBlot windows or
   installations" in the Library guide.
+- **The membrane overlay has its own display settings.** A row under Min/Max
+  in the Display frame, **Overlay Min / Max / Gamma / Invert / Auto**, sets
+  the overlay's levels independently of the blot's. It is enabled when the
+  blot has an overlay, and its Min/Max range follows the overlay's own bit
+  depth (0–255 for an 8-bit source). The levels are set automatically when
+  the overlay is imported, so the membrane shows white and the markers dark:
+  - the background is read inside the blot's crop;
+  - a MinIsWhite TIFF (such as an ImageQuant 800 Ch-Marker) is inverted.
+
+  **Auto** recomputes them with the current crop. Every change is logged:
+  - `overlay_display_initialized` at import;
+  - `overlay_levels_changed` and `overlay_invert_changed` for the controls;
+  - `overlay_levels_auto` for Auto, one entry per changed field.
+
+  The integrity report's `overlay` block now records `levels`, `invert` and
+  `blend`.
 
 ### Changed
+- **The membrane overlay is blended with Multiply.** On screen and in the
+  annotated context TIFF exports, the overlay now darkens the image beneath
+  it instead of covering it: white membrane leaves the chemiluminescence
+  image unchanged, and the markers darken it. **Alpha** is the strength of
+  the blend. Before, the overlay was drawn with the blot's levels and an
+  ordinary alpha blend, which could turn it into a flat grey layer.
+- **Existing projects with an overlay** get the overlay's automatic levels on
+  their first editable open: one `overlay_display_initialized` entry per blot,
+  then the project is saved. Nothing is written when a project is opened
+  read-only; the automatic levels are then used for display only.
 - **Unknown fields are kept.** Fields in `project.json` that this version
   doesn't know (added by a newer PysternBlot) are now kept on load and written
   back on save instead of being dropped. They are part of an operation-log

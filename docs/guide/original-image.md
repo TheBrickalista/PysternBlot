@@ -91,10 +91,32 @@ saved with the project.
 | **Invert** | Invert the image (useful for dark-background ECL) |
 | **Gamma** | Adjust midtone contrast (0.10–3.00) |
 | **Min** / **Max** | Set the black and white display thresholds |
+| **Overlay Min** / **Max** / **Gamma** / **Invert** | The membrane overlay's own levels, independent of the blot's (enabled when the blot has an overlay) |
+| **Auto** | Recompute the overlay's levels from its own intensities, sampled at the current crop |
 
 Both the Min and Max fields are directly editable — type a value and press Enter
 or Tab. The slider ranges adapt to bit depth: 0–65535 for 16-bit sources, 0–255
-for 8-bit.
+for 8-bit. The Overlay Min/Max follow the overlay's own bit depth.
+
+### The membrane overlay
+
+The overlay is blended with **Multiply**. White membrane leaves the image
+beneath unchanged, darker marker bands darken it, and **Alpha** sets how
+strongly. The annotated context TIFF exports use the same blend.
+
+The overlay has its own levels. When it is imported, they are set so that the
+membrane shows white and the markers dark:
+
+- the background is read inside the blot's crop, which always sits on the
+  membrane;
+- a TIFF stored as MinIsWhite (such as an ImageQuant 800 Ch-Marker image) is
+  inverted.
+
+**Auto** recomputes them, for example after moving the crop. Every change is
+recorded in the operation log and in the integrity report.
+
+A project made with an earlier version gets these levels the first time it is
+opened for editing, with one log entry per blot.
 
 ```{warning}
 When gamma departs from 1.00, a **⚠ γ≠1 (disclose)** badge appears. Gamma is a

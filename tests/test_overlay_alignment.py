@@ -6,13 +6,15 @@
 # the Free Software Foundation, version 3 of the License.
 
 """
-The membrane overlay is drawn with the blot's flips (and rotation/levels).
+The membrane overlay is drawn with the blot's flips and rotation (and its
+own levels, overlay_display.py).
 
-Using the blot's own real-TIFF asset as its overlay makes the expected
-result exact: for every flip combination, the overlay pixmap in the
-Original Image scene must equal the blot pixmap, and an annotated context
-TIFF exported with the overlay at full opacity must equal the same export
-without an overlay.
+Using the blot's own real-TIFF asset as its overlay, with the overlay's
+levels and invert set to the blot's, makes the expected result exact: for
+every flip combination, the overlay pixmap in the Original Image scene must
+equal the blot pixmap, and an annotated context TIFF exported with the
+overlay at full opacity must equal the Multiply blend of the same export
+without an overlay with itself.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import os
 import sys
 from itertools import product
 
+import numpy as np
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -55,6 +58,12 @@ def _with_self_overlay(win, blot_id, flip_h, flip_v, *, alpha, rotation=1.5, cha
     display.flip_horizontal = flip_h
     display.flip_vertical = flip_v
     display.rotation_deg = rotation
+    # The overlay has its own levels and invert (overlay_display.py): set
+    # them to the image's, so the same image gives the same pixmap.
+    blot.display.overlay_levels_black = display.levels_black
+    blot.display.overlay_levels_white = display.levels_white
+    blot.display.overlay_levels_gamma = display.levels_gamma
+    blot.display.overlay_invert = display.invert
     return blot
 
 
@@ -93,6 +102,12 @@ def test_overlay_follows_the_active_nir_channel_flips(qapp, tmp_path, flip_h, fl
     assert overlay == image
 
 
+def _rgb(img: QImage) -> np.ndarray:
+    img = img.convertToFormat(QImage.Format_RGB888)
+    w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+    return np.frombuffer(img.constBits(), np.uint8).reshape(h, bpl)[:, : w * 3].reshape(h, w, 3).copy()
+
+
 def _context_tiff(win, blot_id, path) -> QImage:
     win._export_provenance_scene_to_tiff(blot_id, str(path))
     img = QImage(str(path))
@@ -113,4 +128,13 @@ def test_context_tiff_overlay_region_matches_blot_with_flip(qapp, tmp_path, flip
     without_overlay = _context_tiff(win, blot.id, tmp_path / "without.tif")
 
     assert with_overlay.size() == without_overlay.size()
-    assert with_overlay == without_overlay
+    # The overlay is blended with Multiply: at full opacity, over the same
+    # image, aligned, each channel is a·a/255 (±1 for rounding). The
+    # annotations drawn above the overlay (lane marks, labels) are the same
+    # in both exports.
+    a = _rgb(without_overlay).astype(np.float64)
+    w = _rgb(with_overlay).astype(np.float64)
+    multiplied = np.abs(w - a * a / 255.0).max(axis=2) <= 1.0
+    annotation = (w == a).all(axis=2)
+    assert (multiplied | annotation).all()
+    assert (~multiplied).mean() < 0.001

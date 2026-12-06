@@ -282,6 +282,14 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
             ),
             "visible": display.overlay_visible,
             "alpha": display.overlay_alpha,
+            # The overlay's own display (None: not yet stored).
+            "levels": {
+                "black": blot.display.overlay_levels_black,
+                "white": blot.display.overlay_levels_white,
+                "gamma": blot.display.overlay_levels_gamma,
+            },
+            "invert": blot.display.overlay_invert,
+            "blend": "multiply",
         },
         "ladder": {
             "lane_index": blot.ladder.lane_index,

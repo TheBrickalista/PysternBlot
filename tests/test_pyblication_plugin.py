@@ -336,3 +336,57 @@ def test_plugin_imports_without_qt(ws, exported):
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "ok"
+
+
+# -- canvas size records in the provenance -------------------------------------------------
+
+_CANVAS_KEYS = {"canvas", "panel", "scale", "images", "warnings"}
+_BASE_KEYS = {"project_id", "project_name", "export", "log_chain", "pysternblot_version"}
+
+
+def _exported_from_window(tmp_path, monkeypatch, canvas):
+    """(log entry, identify() result) for a PDF exported by a real window."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from _canvas_fixtures import export, qapp_instance, rich_window
+
+    qapp_instance()
+    win, project = rich_window(tmp_path)
+    try:
+        if canvas is not None:
+            win.set_canvas(canvas)
+        dest = tmp_path / "panel.pdf"
+        export(win, "export_final_pdf", dest)
+        (entry,) = [e for e in project.operation_log if e.operation == "export_generated"]
+        monkeypatch.setenv(paths.WORKSPACE_ENV, str(win.workspace.root))
+        return entry, plugin.identify(str(dest))
+    finally:
+        win.close()
+
+
+def test_canvas_export_carries_its_size_records(tmp_path, monkeypatch):
+    from _canvas_fixtures import nature_canvas
+
+    entry, r = _exported_from_window(tmp_path, monkeypatch,
+                                     nature_canvas(panel_width_mm=89, panel_height_mm=60))
+    prov = r["provenance"]
+    assert set(prov) == _BASE_KEYS | _CANVAS_KEYS
+    for key in _CANVAS_KEYS:
+        assert prov[key] == entry.new_value[key]
+    assert prov["canvas"] == {"preset": "Nature double column",
+                              "page_width_mm": 183.0, "page_height_mm": 170.0}
+    assert prov["panel"]["width_mm"] == 89.0 and prov["panel"]["height_mode"] == "fixed"
+    assert prov["images"] and isinstance(prov["warnings"], list)
+    json.dumps(prov)                                        # JSON-safe as recorded
+
+
+def test_export_without_canvas_has_no_size_records(tmp_path, monkeypatch):
+    _entry, r = _exported_from_window(tmp_path, monkeypatch, None)
+    assert set(r["provenance"]) == _BASE_KEYS
+
+
+def test_older_export_entry_is_unchanged(ws, exported):
+    # An entry as earlier versions wrote it (path, format, sha256, size only).
+    _project, _path, export, _assets = exported
+    prov = plugin.identify(str(export))["provenance"]
+    assert set(prov) == _BASE_KEYS
+    assert not _CANVAS_KEYS & set(prov)

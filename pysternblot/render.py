@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtWidgets import QGraphicsScene, QGraphicsTextItem
-from PySide6.QtGui import QFont, QPixmap, QPen, QColor
+from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsTextItem
+from PySide6.QtGui import QFont, QPainter, QPixmap, QPen, QColor
 from PySide6.QtCore import QRectF, Qt
 
 from .canvas import (
@@ -27,6 +27,7 @@ from .canvas import (
 )
 from .models import BlotChannel, Canvas, Crop, MarkerBand, Project, LegendRow, LegendZone
 from .ui.crop_rect_item import CropRectItem
+from . import overlay_display
 from .physical_scale import blot_display_scale, native_crop_size, template_size_from_native
 
 from .image_utils import (
@@ -1216,6 +1217,19 @@ def _build_on_canvas(project: Project, canvas: Canvas, render_rows, pixmaps, sca
                        scale=scale, images=images, warnings=warnings)
 
 
+class MultiplyPixmapItem(QGraphicsPixmapItem):
+    """A pixmap drawn with QPainter.CompositionMode_Multiply (the membrane
+    overlay in the Original Image view and the annotated context TIFF)."""
+
+    def paint(self, painter, option, widget=None):
+        mode = painter.compositionMode()
+        painter.setCompositionMode(QPainter.CompositionMode_Multiply)
+        try:
+            super().paint(painter, option, widget)
+        finally:
+            painter.setCompositionMode(mode)
+
+
 def build_provenance_scene(
     project: Project,
     workspace_root: Path,
@@ -1315,24 +1329,34 @@ def build_provenance_scene(
     # Optional membrane overlay (same size/alignment expected)
     overlay_sha = getattr(blot, "overlay_asset_sha256", None)
     overlay_visible = getattr(getattr(blot, "display", None), "overlay_visible", True)
-    overlay_alpha = float(getattr(getattr(blot, "display", None), "overlay_alpha", 0.35))
+    overlay_alpha = float(getattr(getattr(blot, "display", None), "overlay_alpha", 1.0))
 
     if overlay_sha and overlay_visible:
+        # The overlay's own levels, gamma and invert (blot.display.overlay_*;
+        # automatic until stored), never the image's: it is another image
+        # with another intensity range. The cache key holds them, so changing
+        # one image's levels never rebuilds the other's pixmap.
+        ov_black, ov_white, ov_gamma, ov_invert = overlay_display.display_values(
+            project, blot, workspace_root, active_index)
         ov = _load_rotated_display_pixmap(
             workspace_root,
             overlay_sha,
             rotation_deg,
-            black=black,
-            white=white,
-            gamma=gamma,
-            invert=invert,
-            # Same flips as the blot image, so the overlay stays aligned.
+            black=ov_black,
+            white=ov_white,
+            gamma=ov_gamma,
+            invert=ov_invert,
+            # Same rotation and flips as the blot image, so the overlay stays aligned.
             flip_horizontal=flip_h,
             flip_vertical=flip_v,
             pixmap_cache=pixmap_cache,
         )
         if not ov.isNull():
-            ov_item = scene.addPixmap(ov)
+            # Multiplied over the image, as imager software composites the
+            # marker image: white membrane leaves the image as it is, dark
+            # markers darken it. overlay_alpha is the layer's opacity.
+            ov_item = MultiplyPixmapItem(ov)
+            scene.addItem(ov_item)
             ov_item.setOpacity(overlay_alpha)
             ov_item.setPos(x0, y0)
 

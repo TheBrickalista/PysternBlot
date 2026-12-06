@@ -53,6 +53,21 @@ id and name, the export's log entry (time, format, size and its hash in the
 log chain), the result of verifying the log chain, and the PysternBlot
 version.
 
+For an export made on a canvas, the provenance also carries the export's
+size records, copied unchanged from its log entry, so that Pyblication can
+place the panel at its true size:
+
+| Key | Content |
+|---|---|
+| `canvas` | The reference page: `{preset, page_width_mm, page_height_mm}` (`preset` is `null` for a custom page) |
+| `panel` | The panel: `{width_mm, height_mm, height_mode, computed_height_mm}` (`height_mm` is `null` and `height_mode` is `"fit"` when the height follows the content) |
+| `scale` | The factor applied to every blot image |
+| `images` | One record per image row: `{blot_id, channel_index, native_px, effective_ppi}` |
+| `warnings` | The active warnings: `[{code, message}]` |
+
+These keys are absent, not `null`, for exports without a canvas and for
+exports made by earlier versions.
+
 ## Opening a project from Pyblication
 
 `pyb edit <panel>` in Pyblication starts PysternBlot on the right project:

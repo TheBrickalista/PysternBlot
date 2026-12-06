@@ -321,6 +321,92 @@ def apply_levels_uint16_lut(
     return np.ascontiguousarray(lut[img])
 
 
+Region = tuple[int, int, int, int]   # (x, y, w, h) in image pixels
+
+
+def overlay_auto_levels(
+    arr_u16: np.ndarray,
+    photometric_min_is_white: bool,
+    background_region: Region | None,
+) -> tuple[int, int, bool]:
+    """Return (black, white, invert) so that the membrane maps to white and
+    the markers to black after apply_levels_uint16.
+
+    - invert = photometric_min_is_white: in a MinIsWhite marker image the
+      markers are the high raw values; in a MinIsBlack white-light photo,
+      the low ones.
+    - Background anchor: the median inside background_region (the blot's
+      crop, which always sits on the membrane, in raw overlay pixels),
+      clipped to the image; without a usable region, the 80th percentile
+      (invert) or the 20th (no invert).
+    - Marker anchor: p99.9 (invert) or p0.1.
+    - invert: black = background, white = p99.9; otherwise black = p0.1,
+      white = background. white > black always; both within 0..65535.
+    """
+    arr = np.asarray(arr_u16)
+    if arr.ndim > 2:
+        arr = arr[..., 0]
+    invert = bool(photometric_min_is_white)
+    bg = None
+    if background_region is not None and arr.size:
+        x, y, w, h = (round(v) for v in background_region)
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(arr.shape[1], x + w), min(arr.shape[0], y + h)
+        if x1 > x0 and y1 > y0:
+            bg = float(np.median(arr[y0:y1, x0:x1]))
+    if bg is None:
+        bg = float(np.percentile(arr, 80 if invert else 20)) if arr.size else 0.0
+    if invert:
+        black, white = bg, float(np.percentile(arr, 99.9)) if arr.size else 65535.0
+    else:
+        black, white = float(np.percentile(arr, 0.1)) if arr.size else 0.0, bg
+    black = int(min(max(round(black), 0), 65534))
+    white = int(min(max(round(white), 0), 65535))
+    if white <= black:
+        white = black + 1
+    return black, white, invert
+
+
+def tiff_is_min_is_white(path: str | Path) -> bool:
+    """True if path is a TIFF whose first page is PhotometricInterpretation
+    = MinIsWhite. Anything else (MinIsBlack, RGB, not a TIFF, unreadable):
+    False. Used only to choose the membrane overlay's default polarity;
+    pixel loading is unaffected."""
+    try:
+        with tifffile.TiffFile(str(path)) as tif:
+            return tif.pages[0].photometric == tifffile.PHOTOMETRIC.MINISWHITE
+    except (tifffile.TiffFileError, OSError, ValueError, IndexError):   # not a TIFF, unreadable
+        return False
+
+
+def overlay_region_in_original(
+    crop_x: float, crop_y: float, crop_w: float, crop_h: float,
+    shape: tuple[int, ...],
+    rotation_deg: float = 0.0,
+    flip_horizontal: bool = False,
+    flip_vertical: bool = False,
+) -> Region:
+    """The crop rectangle, given in the displayed image (levels -> rotate
+    (rotate_uint16, expand=False) -> flips), as a rectangle of the same size
+    in the raw image: its centre mapped back (flips undone, rotation undone
+    about the image centre). Exact without rotation; at an angle, a box of
+    the crop's size around the same spot."""
+    h_img, w_img = int(shape[0]), int(shape[1])
+    cx, cy = float(crop_x) + crop_w / 2.0, float(crop_y) + crop_h / 2.0
+    if flip_horizontal:
+        cx = w_img - cx
+    if flip_vertical:
+        cy = h_img - cy
+    t = math.radians(float(rotation_deg))
+    dx, dy = cx - w_img / 2.0, cy - h_img / 2.0
+    # rotate_uint16 turns the content counter-clockwise on screen (y down):
+    # display = R(t) raw about the centre, so raw = R(-t) display.
+    rx = math.cos(t) * dx - math.sin(t) * dy + w_img / 2.0
+    ry = math.sin(t) * dx + math.cos(t) * dy + h_img / 2.0
+    return (round(rx - crop_w / 2.0), round(ry - crop_h / 2.0),
+            round(crop_w), round(crop_h))
+
+
 def rotate_uint16(
     img: np.ndarray,
     rotation_deg: float,

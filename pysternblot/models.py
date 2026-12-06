@@ -139,7 +139,7 @@ class DisplaySettings(_Model):
     invert: bool = False
     gamma: float = 1.0
     auto_contrast: bool = True
-    overlay_alpha: float = 0.35
+    overlay_alpha: float = 1.0
     overlay_visible: bool = True
     rotation_deg: float = 0.0
     flip_horizontal: bool = False
@@ -148,6 +148,15 @@ class DisplaySettings(_Model):
     levels_black: int = 0      # 0..65535
     levels_white: int = 65535  # 0..65535
     levels_gamma: float = 1.0
+
+    # The membrane overlay's own display (blot.display only; the overlay is
+    # drawn multiplied over the image in the Original Image view). None =
+    # not yet initialised: set from image_utils.overlay_auto_levels at import,
+    # or on the first editable open of an older project (logged).
+    overlay_levels_black: Optional[int] = None   # 0..65535
+    overlay_levels_white: Optional[int] = None
+    overlay_levels_gamma: float = 1.0
+    overlay_invert: Optional[bool] = None
 
 class LegendRow(_Model):
     left: str = ""

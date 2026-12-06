@@ -375,7 +375,7 @@ def tiff_is_min_is_white(path: str | Path) -> bool:
     try:
         with tifffile.TiffFile(str(path)) as tif:
             return tif.pages[0].photometric == tifffile.PHOTOMETRIC.MINISWHITE
-    except (OSError, ValueError, IndexError):     # not a TIFF (TiffFileError), unreadable
+    except (tifffile.TiffFileError, OSError, ValueError, IndexError):   # not a TIFF, unreadable
         return False
 
 

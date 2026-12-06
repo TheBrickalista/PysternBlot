@@ -1329,7 +1329,7 @@ def build_provenance_scene(
     # Optional membrane overlay (same size/alignment expected)
     overlay_sha = getattr(blot, "overlay_asset_sha256", None)
     overlay_visible = getattr(getattr(blot, "display", None), "overlay_visible", True)
-    overlay_alpha = float(getattr(getattr(blot, "display", None), "overlay_alpha", 0.35))
+    overlay_alpha = float(getattr(getattr(blot, "display", None), "overlay_alpha", 1.0))
 
     if overlay_sha and overlay_visible:
         # The overlay's own levels, gamma and invert (blot.display.overlay_*;

@@ -110,7 +110,7 @@ def test_original_image_keeps_zoom_on_opacity_change(qapp, tmp_path, size):
     win = _shown(tmp_path, size)
     before = _zoomed_and_panned(win, win.prov_view)
     old_scene = win.prov_view.scene()
-    win.alpha_slider.setValue(win.alpha_slider.value() + 20)
+    win.alpha_slider.setValue(win.alpha_slider.value() - 20)   # the default is 100
     win._gesture_committer.flush()                 # runs the provenance-only redraw
     assert win.prov_view.scene() is not old_scene  # really redrawn
     assert _state(win.prov_view) == before

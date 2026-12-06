@@ -316,18 +316,23 @@ class _ProjectIOMixin:
     # The membrane overlay's own display settings (overlay_display.py)
     # ------------------------------------------------------------------
 
-    def _initialize_overlay_display(self, project, blot, *, note: str) -> bool:
+    def _initialize_overlay_display(self, project, blot, *, note: str,
+                                    reset_alpha: bool = True) -> bool:
         """Set blot.display.overlay_* from the overlay's automatic levels and
-        log one overlay_display_initialized entry (old: the previous values
-        if they were set, else None). False (nothing changed) if the overlay
+        overlay_alpha to 1.0 (with Multiply, alpha only caps how dark the
+        markers get), then log one overlay_display_initialized entry whose
+        old and new values hold the four fields and overlay_alpha. With
+        reset_alpha=False (first edit after a read-only open) the alpha is
+        kept and recorded unchanged. False (nothing changed) if the overlay
         cannot be read."""
         values = overlay_display.auto_display(project, blot, self.workspace.root)
         if values is None:
             return False
-        old = (overlay_display.record(blot.display)
-               if overlay_display.is_initialised(blot.display) else None)
-        for field, value in values.items():
-            setattr(blot.display, field, value)
+        display = blot.display
+        old = {**overlay_display.record(display), "overlay_alpha": display.overlay_alpha}
+        new = {**values, "overlay_alpha": 1.0 if reset_alpha else display.overlay_alpha}
+        for field, value in new.items():
+            setattr(display, field, value)
         self.log_operation(
             "overlay_display_initialized",
             target_type="blot",
@@ -335,10 +340,24 @@ class _ProjectIOMixin:
             asset_sha256=blot.asset_sha256,
             field="display.overlay_display",
             old_value=old,
-            new_value=values,
+            new_value=new,
             note=note,
         )
+        self._sync_alpha_controls(blot)
         return True
+
+    def _sync_alpha_controls(self, blot) -> None:
+        """Show blot's overlay alpha on the Alpha slider and label, if blot is
+        the active blot (signals blocked: nothing logged)."""
+        slider = getattr(self, "alpha_slider", None)
+        get_active = getattr(self, "_get_active_blot", None)
+        if slider is None or get_active is None or get_active() is not blot:
+            return
+        percent = round(float(blot.display.overlay_alpha) * 100)
+        slider.blockSignals(True)
+        slider.setValue(percent)
+        slider.blockSignals(False)
+        self.alpha_value_lbl.setText(str(percent))
 
     def _initialize_overlay_displays(self, project) -> None:
         """Opening a project made before overlays had their own display
@@ -693,7 +712,7 @@ class _ProjectIOMixin:
                     "invert": True,
                     "gamma": 1.0,
                     "auto_contrast": True,
-                    "overlay_alpha": 0.35,
+                    "overlay_alpha": 1.0,
                     "overlay_visible": True,
                     "rotation_deg": 0.0,
                     "levels_black": levels_black,
@@ -863,7 +882,7 @@ class _ProjectIOMixin:
                     "invert": False,
                     "gamma": 1.0,
                     "auto_contrast": True,
-                    "overlay_alpha": 0.35,
+                    "overlay_alpha": 1.0,
                     "overlay_visible": True,
                     "rotation_deg": 0.0,
                     "levels_black": 0,

@@ -68,6 +68,8 @@ H, W = 200, 300
 CROP = Crop(x=60, y=60, w=100, h=40)
 MARKERS = (slice(None), slice(5, 15))          # a vertical marker stripe, 10 of 300 columns
 WHITE_EDGE, BLACK_EDGE = 0.95 * 65535, 0.05 * 65535
+UNSET = {"overlay_levels_black": None, "overlay_levels_white": None,
+         "overlay_levels_gamma": 1.0, "overlay_invert": None}   # as an older project loads
 
 
 @pytest.fixture(scope="session")
@@ -202,9 +204,10 @@ def _tiff_bytes(tmp_path, name, arr, photometric="minisblack"):
 
 
 def _project_on_disk(tmp_path, *, overlay=True, overlay_arr=None, photometric="miniswhite",
-                     n_blots=2, overlay_on=None):
+                     n_blots=2, overlay_on=None, alpha=0.35):
     """A saved project made before overlays had their own display (fields
-    None); returns (workspace, project.json path, overlay sha)."""
+    None, alpha 0.35, the earlier default); returns (workspace,
+    project.json path, overlay sha)."""
     ws = Workspace(root=tmp_path / "ws")
     ws.ensure()
     blot_sha = _write_asset(ws.root, _tiff_bytes(tmp_path, "blot.tif", _blot_image()), ".tif")
@@ -217,7 +220,7 @@ def _project_on_disk(tmp_path, *, overlay=True, overlay_arr=None, photometric="m
              overlay_asset_sha256=ov_sha if overlay and i in overlay_on else None,
              crop=CROP.model_copy(), ladder=_minimal_ladder(),
              protein_label=ProteinLabel(text=f"P{i}"),
-             display=DisplaySettings(overlay_visible=True, overlay_alpha=0.5))
+             display=DisplaySettings(overlay_visible=True, overlay_alpha=alpha))
         for i in range(n_blots)
     ]
     assets = {sha: AssetEntry(sha256=sha, stored_original_path=str(ws.root / "assets" / sha / "original.tif"))
@@ -274,16 +277,21 @@ def test_old_project_is_initialised_once_per_blot_on_open(qapp, tmp_path, window
     expected = overlay_auto_levels(_min_is_white(), True, _region())
     for entry, blot in zip(entries, (project.panel.blots[0], project.panel.blots[2])):
         assert entry.target_type == "blot" and entry.field == "display.overlay_display"
-        assert entry.old_value is None
-        assert entry.new_value == overlay_display.record(blot.display)
+        assert entry.old_value == {**UNSET, "overlay_alpha": 0.35}
+        assert entry.new_value == {**overlay_display.record(blot.display), "overlay_alpha": 1.0}
+        assert blot.display.overlay_alpha == 1.0
         assert (blot.display.overlay_levels_black, blot.display.overlay_levels_white,
                 blot.display.overlay_invert) == expected
         assert blot.display.overlay_levels_gamma == 1.0
     assert not overlay_display.is_initialised(project.panel.blots[1].display)
+    assert project.panel.blots[1].display.overlay_alpha == 0.35    # no overlay: untouched
     assert verify_log_chain(project).status == "ok"
+    assert win.alpha_slider.value() == 100 and win.alpha_value_lbl.text() == "100"
 
     saved = _saved_log(path)                             # saved
     assert [e["operation"] for e in saved].count("overlay_display_initialized") == 2
+    saved_blots = json.loads(path.read_text(encoding="utf-8"))["panel"]["blots"]
+    assert [b["display"]["overlay_alpha"] for b in saved_blots] == [1.0, 0.35, 1.0]
     win.close()
 
     again = windows(ws)                                  # nothing more on the next open
@@ -327,13 +335,78 @@ def test_import_logs_initialisation_right_after_overlay_imported(qapp, tmp_path,
     assert ops[i + 1] == "overlay_display_initialized"
     entry = win.current_project.operation_log[i + 1]
     blot = win._get_active_blot()
-    assert entry.target_id == blot.id and entry.old_value is None
-    assert entry.new_value == overlay_display.record(blot.display)
+    assert entry.target_id == blot.id
+    assert entry.old_value == {**UNSET, "overlay_alpha": 0.35}
+    assert entry.new_value == {**overlay_display.record(blot.display), "overlay_alpha": 1.0}
+    assert blot.display.overlay_alpha == 1.0
+    assert win.alpha_slider.value() == 100 and win.alpha_value_lbl.text() == "100"
     assert blot.display.overlay_invert is True
     assert overlay_display.is_initialised(blot.display)
     assert "overlay_display_initialized" in [e["operation"] for e in _saved_log(path)]
     assert verify_log_chain(win.current_project).status == "ok"
 
+
+
+def test_reimport_resets_a_changed_alpha_and_records_it(qapp, tmp_path, windows, monkeypatch):
+    win, _path, _ov = _opened(tmp_path, windows, n_blots=1)
+    blot = win.current_project.panel.blots[0]
+    blot.display.overlay_alpha = 0.6                      # set by the user since
+    previous = overlay_display.record(blot.display)
+    source = tmp_path / "Ch-Marker-2.tif"
+    tifffile.imwrite(source, _membrane(30000, 61000, seed=9), photometric="miniswhite")
+    monkeypatch.setattr(project_io_mixin.QFileDialog, "getOpenFileName",
+                        staticmethod(lambda *a, **k: (str(source), "")))
+    monkeypatch.setattr(project_io_mixin.QMessageBox, "information", staticmethod(lambda *a, **k: None))
+    win.import_membrane()
+    entry = _entries(win.current_project, "overlay_display_initialized")[-1]
+    assert entry.old_value == {**previous, "overlay_alpha": 0.6}
+    assert entry.new_value["overlay_alpha"] == 1.0
+    assert blot.display.overlay_alpha == 1.0
+    assert verify_log_chain(win.current_project).status == "ok"
+
+
+def test_new_blot_and_model_default_alpha_is_one():
+    assert DisplaySettings().overlay_alpha == 1.0
+    assert DisplaySettings.model_validate({}).overlay_alpha == 1.0
+
+
+def test_initialised_project_keeps_its_alpha_on_reopen(qapp, tmp_path, windows):
+    win, path, _ov = _opened(tmp_path, windows, n_blots=1)
+    win._sync_controls_from_project()
+    win.alpha_slider.setValue(60)                         # logged gesture
+    win._flush_gesture()
+    n_log = len(win.current_project.operation_log)
+    win.close()
+
+    again = windows(win.workspace)
+    again.open_project_at(str(path))
+    project = again.current_project
+    assert project.panel.blots[0].display.overlay_alpha == pytest.approx(0.6)
+    assert len(project.operation_log) == n_log            # nothing initialised again
+    assert len(_entries(project, "overlay_display_initialized")) == 1
+    assert again.alpha_slider.value() == 60 and again.alpha_value_lbl.text() == "60"
+    assert verify_log_chain(project).status == "ok"
+
+
+def test_first_edit_after_unset_fields_keeps_the_alpha(qapp, tmp_path, windows, monkeypatch):
+    # The overlay could not be read when the project was opened: its fields
+    # stay unset. The first edit initialises them (logged) but keeps the
+    # alpha the user sees.
+    ws, path, _ov = _project_on_disk(tmp_path, n_blots=1)
+    real = overlay_display.auto_display
+    monkeypatch.setattr(overlay_display, "auto_display", lambda *a, **k: None)
+    win = windows(ws)
+    win.open_project_at(str(path))
+    assert _entries(win.current_project, "overlay_display_initialized") == []
+    monkeypatch.setattr(overlay_display, "auto_display", real)
+    win.overlay_gamma_slider.setValue(150)
+    win._flush_gesture()
+    (entry,) = _entries(win.current_project, "overlay_display_initialized")
+    assert entry.old_value["overlay_alpha"] == entry.new_value["overlay_alpha"] == 0.35
+    assert win.current_project.panel.blots[0].display.overlay_alpha == 0.35
+    (gamma,) = _entries(win.current_project, "overlay_levels_changed")
+    assert gamma.new_value == 1.5
+    assert verify_log_chain(win.current_project).status == "ok"
 
 # -- controls and Auto ----------------------------------------------------------------
 
@@ -461,7 +534,7 @@ def test_blot_and_overlay_pixmaps_are_independent(qapp, tmp_path, windows):
         return image.pixmap().toImage(), overlay.pixmap().toImage(), overlay.opacity()
 
     image0, overlay0, opacity = images()
-    assert opacity == pytest.approx(0.5)
+    assert opacity == pytest.approx(1.0)
     keys = list(win._prov_pixmap_cache._items)
     assert {k[0] for k in keys} == {blot.asset_sha256, ov_sha}
     (ov_key,) = [k for k in keys if k[0] == ov_sha]
@@ -528,7 +601,7 @@ def test_context_tiff_is_multiplied(qapp, tmp_path, windows):
     band = without <= 2
     assert band.sum() > 1000
     assert with_overlay[band].max() <= 2
-    # The markers darken the image (alpha 0.5: about half).
+    # The markers darken the image (alpha 1.0: to black).
     assert ((without - with_overlay) > 60).sum() > 500
 
 
@@ -565,4 +638,4 @@ def test_integrity_overlay_block(qapp, tmp_path, windows):
                                  "gamma": d.overlay_levels_gamma}
     assert overlay["invert"] is True
     assert overlay["blend"] == "multiply"
-    assert overlay["alpha"] == 0.5 and overlay["visible"] is True
+    assert overlay["alpha"] == 1.0 and overlay["visible"] is True

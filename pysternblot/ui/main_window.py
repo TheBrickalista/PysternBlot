@@ -747,13 +747,13 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.alpha_slider = QSlider(Qt.Horizontal)
         self.alpha_slider.setMinimum(0)
         self.alpha_slider.setMaximum(100)
-        self.alpha_slider.setValue(35)
+        self.alpha_slider.setValue(100)
         self.alpha_slider.setFixedWidth(160)
         self.alpha_slider.valueChanged.connect(self.change_overlay_alpha)
         self.alpha_slider.sliderReleased.connect(self._flush_gesture)
         row1.addWidget(self.alpha_slider)
 
-        self.alpha_value_lbl = QLabel("35")
+        self.alpha_value_lbl = QLabel("100")
         self.alpha_value_lbl.setMinimumWidth(30)
         row1.addWidget(self.alpha_value_lbl)
 
@@ -1676,7 +1676,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
 
         # Overlay settings remain on blot.display (ECL-only concept)
         overlay_vis = getattr(blot.display, "overlay_visible", True)
-        overlay_alpha = float(getattr(blot.display, "overlay_alpha", 0.35))
+        overlay_alpha = float(getattr(blot.display, "overlay_alpha", 1.0))
 
         self.overlay_cb.blockSignals(True)
         self.alpha_slider.blockSignals(True)
@@ -2503,7 +2503,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         if not overlay_display.is_initialised(blot.display):
             self._flush_gesture()
             if not self._initialize_overlay_display(
-                    self.current_project, blot,
+                    self.current_project, blot, reset_alpha=False,
                     note="Initialised on the first edit of the overlay's display."):
                 return None
             self._save_project()

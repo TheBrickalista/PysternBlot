@@ -139,7 +139,7 @@ class DisplaySettings(_Model):
     invert: bool = False
     gamma: float = 1.0
     auto_contrast: bool = True
-    overlay_alpha: float = 0.35
+    overlay_alpha: float = 1.0
     overlay_visible: bool = True
     rotation_deg: float = 0.0
     flip_horizontal: bool = False

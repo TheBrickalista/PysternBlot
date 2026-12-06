@@ -103,7 +103,7 @@ class TestOneEntryPerGesture:
     def test_returning_to_start_value_makes_no_entry(self, qapp, tmp_path):
         win = _window(tmp_path)
         n = len(_ops(win))
-        for v in (36, 40, 45, 40, 35):
+        for v in (96, 90, 85, 90, 100):          # back to the default, 100
             win.alpha_slider.setValue(v)
         win._gesture_committer.flush()
         assert len(_ops(win)) == n

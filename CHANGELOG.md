@@ -194,6 +194,12 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   their first editable open: one `overlay_display_initialized` entry per blot,
   then the project is saved. Nothing is written when a project is opened
   read-only; the automatic levels are then used for display only.
+- **Overlay alpha now defaults to 1.0** (was 0.35): with Multiply, alpha only
+  caps how dark the markers get. A new blot and a newly imported overlay
+  start at 1.0. An existing project's overlay is set to 1.0 at its one-time
+  overlay initialisation, and the old alpha is recorded in that
+  `overlay_display_initialized` entry. A project already initialised keeps
+  its alpha.
 - **Unknown fields are kept.** Fields in `project.json` that this version
   doesn't know (added by a newer PysternBlot) are now kept on load and written
   back on save instead of being dropped. They are part of an operation-log

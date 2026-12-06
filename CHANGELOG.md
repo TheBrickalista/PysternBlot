@@ -8,74 +8,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+---
+
+## [1.4.0] — 2026-12-06
+
 ### Added
-- **Pyblication plugin.** PysternBlot exports can now be recognised by
-  [Pyblication](https://github.com/TheBrickalista/Pyblication), which tracks
-  manuscript figures: given an exported file, the plugin finds the project
-  whose operation log recorded it (by SHA-256) and lists the files the figure
-  is made from (`project.json` and the stored originals of every blot,
-  overlay and NIR channel), with the export's log entry and the log chain
-  status. It only reads the workspace, never writes to it. Registered as the
-  `pyblication.plugins` entry point `pysternblot`; PysternBlot doesn't depend
-  on Pyblication and works exactly as before without it. See
-  "Pyblication plugin" in the docs. For an export made on a canvas, the
-  provenance also carries the size records from its log entry (`canvas`,
-  `panel`, `scale`, `images`, `warnings`), so Pyblication can place the
-  panel at its true size. These keys are absent for other exports.
-- **`--project <id>`** opens a project at startup (used by Pyblication to open
-  the project behind a panel). Without it the app starts as before.
-- **`PYSTERNBLOT_WORKSPACE`** environment variable: use another workspace
-  folder instead of `~/.pysternblot`.
-- **Keep this version (`--export-to <path>`).** Started by Pyblication with
-  `--project <id> --export-to <panel>.pdf`, PysternBlot shows a **Keep this
-  version** button, in the toolbar and next to **Export PDF**. The button
-  is enabled while that project is open.
-  - It writes the final PDF to that path, the file Pyblication watches.
-  - The write is atomic (`.<name>.part`, fsync, rename), so the file is never
-    partly written.
-  - It replaces only a previous export of this project, and checks again
-    right before the rename.
-  - It is logged as a `final_pdf` export and the project is saved, as with
-    Export PDF. The status bar confirms it, and "Kept HH:MM:SS · name · sha…"
-    stays there until the next Keep.
-  - It is refused in read-only mode.
-  - An invalid `--export-to` (not absolute, not `.pdf`, folder missing, or
-    without `--project`) is ignored, with one message saying why.
-
-  The plugin's `describe()` gains `open_project_send(project_id,
-  project_path, export_to, provenance=None)`, an optional extension of
-  protocol 1 that launches PysternBlot with `--export-to`. Without the
-  option, nothing changes. (The button was called **Send to Pyblication**
-  during development. The old names stay as aliases.)
-- **Live link with Pyblication (`--preview-to <file> --link <name>`,
-  optional `--canvas <json>`).** The plugin's `open_project_live` (announced
-  as `describe()["live_link"] == 1`; plugin protocol still 1) starts
-  PysternBlot with:
-  - **A live preview.** The panel is rewritten to the preview file 500 ms
-    after the last change: the same figure and writer as Keep, written
-    atomically, and not recorded in the project. A first preview is written
-    at launch, and one after a canvas change or a handle release. A preview
-    is skipped when the figure's inputs have not changed. It is only for that
-    project and never in read-only mode.
-  - **A local socket** (one client, user-only access, newline-separated JSON,
-    64 KiB lines): `ping`, `status`, `keep` (the same action as the button,
-    replying with the file's path, SHA-256, size, and the canvas and panel the
-    export recorded), and the events `closing` and `read_only`. A `keep` that
-    meets the 8-bit warning raises the window and replies once you have
-    answered. If Pyblication disconnects, PysternBlot stays open, the preview
-    stops, and Keep still works.
-  - **`--canvas`.** If the requested canvas differs from the project's,
-    PysternBlot asks once whether to use it. The change is logged. A request
-    it cannot apply is reported in the status bar and in the replies.
-
-  Options that are ignored are explained in one dialog and on stderr. See
-  "Live link protocol" in the docs. Without these options, nothing changes.
-- **Every Legend tab edit is logged.** The mode, the row counts, and each
-  committed change to a row are now recorded in the operation log, with
-  their values before and after. A text edit counts as committed on Return,
-  on picking a suggestion, or on leaving the field; typing alone is not
-  recorded. A row's font size is recorded once per adjustment of the spin box.
-  Before, these edits were saved without a log entry.
 - **Canvas: the panel at its final size, on a reference page.** A new
   **Canvas…** button on the Figure tab sets two sizes:
   - the **page**: a journal page from a preset (57 presets from 20
@@ -114,8 +51,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
     is set to the exact size; if the file cannot be patched exactly, the
     export is refused and nothing is written. The SVG declares its size in
     mm. The PNG is rendered at the preset's dpi (300 for a custom page),
-    with the dpi recorded in the file. Send to Pyblication writes the same
-    exact panel; Pyblication decides where it goes in the final figure;
+    with the dpi recorded in the file. **Keep this version** writes the
+    same exact panel; Pyblication decides where it goes in the final figure;
   - each canvas export's `export_generated` entry also records the page
     (preset, size), the panel (width, height, height mode, computed
     height), the image scale, each image's native size and effective ppi,
@@ -133,25 +70,15 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   context TIFF stay in pixels. Without a canvas, the figure is laid out as
   before (see the font fix below).
 
-  A canvas saved by an early development build loads too. The first
-  build's single page size becomes a fixed panel of the same size (on the
-  preset's page), so exports keep their size; the conversion is logged once
-  (`canvas_changed`, "Canvas converted from the first dev format") when the
-  project is next saved or changed. A canvas of any other shape this version
-  doesn't recognise never stops the project from loading: the figure is
-  shown without a canvas, a warning says so (once each time the project is
-  opened, and in the status line), the stored value is kept unchanged in
-  `project.json` until you set or remove the canvas, and each export made
-  meanwhile records it as `canvas_unrecognized`.
-- **Project format version.** `project.json` now records
-  `project.format_version` (a project without it is format 0 and opens as
-  before, stamped on its next save, with no log entry). Format 2 adds the
-  canvas. A project is written at the lowest format that holds it: 1 without
-  a canvas, so an older PysternBlot still opens it, and 2 with one. A
-  project saved by a newer PysternBlot in a format this version doesn't know
-  is refused with a message asking you to update. It is never partly loaded or
-  saved over, it is listed in the library as "needs a newer PysternBlot", and
-  archive import skips it.
+  A canvas saved by an early development build loads too: its single page
+  size becomes a fixed panel of the same size on the preset's page, so
+  exports keep their size, logged once (`canvas_changed`, "Canvas converted
+  from the first dev format") at the next save or change. A canvas of a
+  shape this version doesn't recognise never stops a project from loading:
+  the figure is shown without a canvas and a warning says so (each time the
+  project is opened, and in the status line); the stored value is kept
+  unchanged in `project.json` until you set or remove the canvas, and each
+  export made meanwhile records it as `canvas_unrecognized`.
 - **Per-project edit lock and read-only mode.** Opening a project for editing
   creates `projects/<id>/.lock` (host, process, app version, time). Closing it
   or quitting removes it. If another PysternBlot is editing the project, you
@@ -166,40 +93,112 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   the lock: the library, the Pyblication plugin and `.pbarchive` export ignore
   it, and it is never archived. See "Several PysternBlot windows or
   installations" in the Library guide.
-- **The membrane overlay has its own display settings.** A row under Min/Max
-  in the Display frame, **Overlay Min / Max / Gamma / Invert / Auto**, sets
-  the overlay's levels independently of the blot's. It is enabled when the
-  blot has an overlay, and its Min/Max range follows the overlay's own bit
-  depth (0–255 for an 8-bit source). The levels are set automatically when
-  the overlay is imported, so the membrane shows white and the markers dark:
-  - the background is read inside the blot's crop;
-  - a MinIsWhite TIFF (such as an ImageQuant 800 Ch-Marker) is inverted.
+- **Project format version.** `project.json` now records
+  `project.format_version` (a project without it is format 0 and opens as
+  before, stamped on its next save, with no log entry). Format 2 adds the
+  canvas. A project is written at the lowest format that holds it: 1 without
+  a canvas, so an older PysternBlot still opens it, and 2 with one. A
+  project saved by a newer PysternBlot in a format this version doesn't know
+  is refused with a message asking you to update. It is never partly loaded or
+  saved over, it is listed in the library as "needs a newer PysternBlot", and
+  archive import skips it.
+- **Every Legend tab edit is logged.** The mode, the row counts, and each
+  committed change to a row are now recorded in the operation log, with
+  their values before and after. A text edit counts as committed on Return,
+  on picking a suggestion, or on leaving the field; typing alone is not
+  recorded. A row's font size is recorded once per adjustment of the spin box.
+  Before, these edits were saved without a log entry.
+- **Pyblication plugin.** PysternBlot exports can now be recognised by
+  [Pyblication](https://github.com/TheBrickalista/Pyblication), which tracks
+  manuscript figures: given an exported file, the plugin finds the project
+  whose operation log recorded it (by SHA-256) and lists the files the figure
+  is made from (`project.json` and the stored originals of every blot,
+  overlay and NIR channel), with the export's log entry and the log chain
+  status. It only reads the workspace, never writes to it. Registered as the
+  `pyblication.plugins` entry point `pysternblot`; PysternBlot doesn't depend
+  on Pyblication and works exactly as before without it. See
+  "Pyblication plugin" in the docs. For an export made on a canvas, the
+  provenance also carries the size records from its log entry (`canvas`,
+  `panel`, `scale`, `images`, `warnings`), so Pyblication can place the
+  panel at its true size. These keys are absent for other exports.
+- **`--project <id>`** opens a project at startup (used by Pyblication to open
+  the project behind a panel). Without it the app starts as before.
+- **`PYSTERNBLOT_WORKSPACE`** environment variable: use another workspace
+  folder instead of `~/.pysternblot`.
+- **Keep this version (`--export-to <path>`).** Started by Pyblication with
+  `--project <id> --export-to <panel>.pdf`, PysternBlot shows a **Keep this
+  version** button, in the toolbar and next to **Export PDF**. The button
+  is enabled while that project is open.
+  - It writes the final PDF to that path, the file Pyblication watches.
+  - The write is atomic (`.<name>.part`, fsync, rename), so the file is never
+    partly written.
+  - It replaces only a previous export of this project, and checks again
+    right before the rename.
+  - It is logged as a `final_pdf` export and the project is saved, as with
+    Export PDF. The status bar confirms it, and "Kept HH:MM:SS · name · sha…"
+    stays there until the next Keep.
+  - It is refused in read-only mode.
+  - An invalid `--export-to` (not absolute, not `.pdf`, folder missing, or
+    without `--project`) is ignored, with one message saying why.
 
-  **Auto** recomputes them with the current crop. Every change is logged:
-  - `overlay_display_initialized` at import;
-  - `overlay_levels_changed` and `overlay_invert_changed` for the controls;
-  - `overlay_levels_auto` for Auto, one entry per changed field.
+  The plugin's `describe()` gains `open_project_send(project_id,
+  project_path, export_to, provenance=None)`, an optional extension of
+  protocol 1 that launches PysternBlot with `--export-to`. Without the
+  option, nothing changes.
+- **Live link with Pyblication (`--preview-to <file> --link <name>`,
+  optional `--canvas <json>`).** The plugin's `open_project_live` (announced
+  as `describe()["live_link"] == 1`; plugin protocol still 1) starts
+  PysternBlot with:
+  - **A live preview.** The panel is rewritten to the preview file 500 ms
+    after the last change: the same figure and writer as Keep, written
+    atomically, and not recorded in the project. A first preview is written
+    at launch, and one after a canvas change or a handle release. A preview
+    is skipped when the figure's inputs have not changed. It is only for that
+    project and never in read-only mode.
+  - **A local socket** (one client, user-only access, newline-separated JSON,
+    64 KiB lines): `ping`, `status`, `keep` (the same action as the button,
+    replying with the file's path, SHA-256, size, and the canvas and panel the
+    export recorded), and the events `closing` and `read_only`. A `keep` that
+    meets the 8-bit warning raises the window and replies once you have
+    answered. If Pyblication disconnects, PysternBlot stays open, the preview
+    stops, and Keep still works.
+  - **`--canvas`.** If the requested canvas differs from the project's,
+    PysternBlot asks once whether to use it. The change is logged. A request
+    it cannot apply is reported in the status bar and in the replies.
 
-  The integrity report's `overlay` block now records `levels`, `invert` and
-  `blend`.
+  Options that are ignored are explained in one dialog and on stderr. See
+  "Live link protocol" in the docs. Without these options, nothing changes.
 
 ### Changed
-- **The membrane overlay is blended with Multiply.** On screen and in the
-  annotated context TIFF exports, the overlay now darkens the image beneath
-  it instead of covering it: white membrane leaves the chemiluminescence
-  image unchanged, and the markers darken it. **Alpha** is the strength of
-  the blend. Before, the overlay was drawn with the blot's levels and an
-  ordinary alpha blend, which could turn it into a flat grey layer.
-- **Existing projects with an overlay** get the overlay's automatic levels on
-  their first editable open: one `overlay_display_initialized` entry per blot,
-  then the project is saved. Nothing is written when a project is opened
-  read-only; the automatic levels are then used for display only.
-- **Overlay alpha now defaults to 1.0** (was 0.35): with Multiply, alpha only
-  caps how dark the markers get. A new blot and a newly imported overlay
-  start at 1.0. An existing project's overlay is set to 1.0 at its one-time
-  overlay initialisation, and the old alpha is recorded in that
-  `overlay_display_initialized` entry. A project already initialised keeps
-  its alpha.
+- **The membrane overlay is readable: its own levels and a Multiply blend.**
+  Before, the overlay was drawn with the blot's levels and an ordinary alpha
+  blend, which could turn it into a flat grey layer.
+  - **Multiply.** On screen and in the annotated context TIFF exports, the
+    overlay darkens the image beneath it instead of covering it: white
+    membrane leaves the chemiluminescence image unchanged, and the markers
+    darken it. **Alpha** is the strength of the blend. It now defaults to
+    1.0 (was 0.35): with Multiply, alpha only caps how dark the markers get.
+  - **Its own levels.** A row under Min/Max in the Display frame, **Overlay
+    Min / Max / Gamma / Invert / Auto**, sets the overlay's levels
+    independently of the blot's. It is enabled when the blot has an overlay,
+    and its Min/Max range follows the overlay's own bit depth (0–255 for an
+    8-bit source). **Auto** recomputes the levels with the current crop.
+  - **Set automatically, once.** When an overlay is imported, its levels are
+    set so that the membrane shows white and the markers dark, and its alpha
+    is set to 1.0:
+    - the background is read inside the blot's crop;
+    - a MinIsWhite TIFF (such as an ImageQuant 800 Ch-Marker) is inverted.
+
+    A project from an earlier version gets the same on its first editable
+    open, then is saved. Each initialisation is one
+    `overlay_display_initialized` entry per blot, recording the old and new
+    levels and alpha. A project already initialised keeps its alpha. Nothing
+    is written when a project is opened read-only; the automatic levels are
+    then used for display only.
+  - **Logged.** `overlay_levels_changed` and `overlay_invert_changed` for the
+    controls (one entry per gesture and field), and `overlay_levels_auto` for
+    Auto (one entry per changed field). The integrity report's `overlay`
+    block now records `levels`, `invert` and `blend`.
 - **Unknown fields are kept.** Fields in `project.json` that this version
   doesn't know (added by a newer PysternBlot) are now kept on load and written
   back on save instead of being dropped. They are part of an operation-log
@@ -243,6 +242,50 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   points, zero margins). Every blot and NIR channel is stored Flate-compressed,
   8-bit RGB, at the crop's native pixel size, never JPEG. Text stays live with
   embedded TrueType fonts. This meets Pyblication's panel contract.
+
+### Security
+
+- **filelock 4.3.3** (was 4.2.4) in `uv.lock`, dev-only (pulled in by pip-audit's HTTP cache):
+  30 CVEs fixed in 4.3.0 (CVE-2026-144333 to CVE-2026-144405). Not shipped to users.
+
+### Compatibility
+- **Requirements unchanged:** Python ≥ 3.11 for pip installs; the macOS app
+  needs macOS 15 or later. No dependency changes.
+- **1.3.0 projects open in 1.4.0.** A project without
+  `project.format_version` is format 0 and opens as before; it is stamped
+  (format 1, or 2 with a canvas) at its next save, with no log entry.
+  Opening it for editing creates the edit lock (`projects/<id>/.lock`,
+  removed on close) and initialises each overlay once: one
+  `overlay_display_initialized` entry per blot with an overlay (old alpha
+  recorded, alpha set to 1.0), then a save. Opened read-only, nothing is
+  written.
+- **1.4.0 projects open in 1.3.0**, which has no format check: format 1 and
+  format 2 (with a canvas) both open, and the operation-log chain verifies.
+  1.3.0 ignores, and drops on save, `project.format_version`, the canvas
+  (`panel.canvas`) and the overlay's levels and invert
+  (`overlay_levels_black`, `overlay_levels_white`, `overlay_levels_gamma`,
+  `overlay_invert`); the operation log is kept as written.
+  - It lays out the figure without the canvas. A canvas removed this way
+    stays removed in 1.4.0; its `canvas_changed` entries remain in the log.
+  - It draws the overlay with its old alpha blend and the blot's levels, so
+    at the new alpha of 1.0 the overlay covers the blot in the Original
+    Image view and the annotated context TIFF. Workaround: lower **Alpha**
+    in 1.3.0, e.g. to 35. That alpha does not survive reopening in 1.4.0:
+    the overlay fields were dropped, so 1.4.0 initialises the overlay again,
+    with a new `overlay_display_initialized` entry recording the old alpha,
+    and sets alpha back to 1.0.
+  - 1.3.0 neither creates nor checks the edit lock: a 1.3.0 and a 1.4.0
+    window can edit the same project at once without a warning.
+- **`.pbarchive` files: container unchanged** (manifest `format_version` 2;
+  the `.lock` file is never archived), and archives open in both
+  directions. A 1.4.0 archive whose project has a canvas imports in 1.3.0
+  with its project hash verified; 1.3.0 drops the canvas when it writes the
+  project. New in 1.4.0: each project is archived at the lowest format that
+  describes it, and an archived project in a format newer than the app
+  knows is skipped with a message.
+- **Integrity report schema unchanged** (`pysternblot.integrity_report.v3`):
+  each blot's `overlay` block gains `levels`, `invert` and `blend`, and
+  canvas exports carry their size records.
 
 ---
 

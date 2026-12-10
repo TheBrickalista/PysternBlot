@@ -9,6 +9,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QApplication, QMessageBox
 from .paths import default_workspace  # also importable as pysternblot.app.default_workspace
 from .storage import Workspace
+from .ui.color_scheme import apply_color_scheme
 from .ui.main_window import MainWindow
 
 LAUNCH_DIALOG_TITLE = "Opened from Pyblication"
@@ -23,6 +24,7 @@ def run(
     """live: the live-link options main.check_live_options returns
     (preview_to, link, canvas, launch_error, canvas_error)."""
     app = QApplication([])
+    apply_color_scheme(app)  # before any window, dialog or splash
     app.setOrganizationName("IRCAN")
     app.setApplicationName("PysternBlot")
     ws = Workspace(default_workspace())

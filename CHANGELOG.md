@@ -8,6 +8,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **Readable in dark mode.** With the system in dark mode (macOS, Windows,
+  or automatic light/dark switching), parts of the interface showed white
+  text on white (Preferences, the Display panel of Original Image, the
+  Overlay ladder bar) or dark text on a dark window (Home). PysternBlot now
+  always uses its light appearance, title bar included, whatever the system
+  setting.
+
 ---
 
 ## [1.4.0] — 2026-12-06

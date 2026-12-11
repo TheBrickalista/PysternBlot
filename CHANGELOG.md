@@ -15,6 +15,18 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   Overlay ladder bar) or dark text on a dark window (Home). PysternBlot now
   always uses its light appearance, title bar included, whatever the system
   setting.
+- **JPEG hidden inside a TIFF is now refused at import.** A TIFF whose
+  pixels are JPEG-compressed (Compression 6, 7 or 34892) carries the same
+  losses as a JPEG file but used to pass the import check. Importing a blot,
+  a NIR channel file or a membrane now refuses it, and the message names what
+  was found and asks for an uncompressed (or LZW/Deflate) TIFF re-exported
+  from the scanner software. Reduced-resolution pyramid levels that
+  PysternBlot never reads (as in LI-COR Image Studio exports) do not trigger
+  the refusal.
+- **Clearer message when a stored image cannot be loaded.** The provenance
+  view no longer suggests importing a PNG/JPG (JPEG is not accepted); it says
+  the stored source image may be missing or unreadable and points to the
+  integrity report.
 
 ---
 

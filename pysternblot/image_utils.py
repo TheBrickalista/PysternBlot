@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import re
+import struct
 from pathlib import Path
 from typing import Literal
 
@@ -722,6 +723,144 @@ def is_jpeg(path: str | Path) -> bool:
     with open(str(path), "rb") as f:
         header = f.read(2)
     return header == b'\xff\xd8'
+
+
+# What detect_lossy_jpeg returns for a file that is itself a JPEG (FF D8).
+JPEG_FILE = "JPEG file"
+
+# TIFF Compression (tag 259) values whose image data is JPEG-coded.
+_JPEG_TIFF_COMPRESSIONS = {
+    6: "old-style JPEG",
+    7: "JPEG",
+    34892: "lossy JPEG",
+}
+
+# Classic TIFF and BigTIFF headers, little- and big-endian.
+_TIFF_MAGICS = (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
+
+# What tifffile raises while parsing a malformed header or IFD, in
+# TiffFile(path) (which parses IFD 0) and in TiffPages.get(i): its own
+# TiffFileError, plus ValueError, TypeError, IndexError and struct.error
+# from decoding corrupt tag data in TiffPage.__init__; OverflowError for a
+# corrupt offset too large to seek to; OSError for an unreadable file.
+# (Established by fuzzing truncated and corrupted TIFF, BigTIFF, ImageJ,
+# OME and pyramidal files.) Each try that catches these holds a single
+# tifffile call and nothing else.
+_TIFF_PARSE_ERRORS = (
+    tifffile.TiffFileError, OSError, struct.error, ValueError, TypeError,
+    IndexError, OverflowError,
+)
+
+# What tifffile's series detection raises for a malformed file: the parse
+# errors above (it parses IFDs again: ImageJ and OME series load the whole
+# chain; IndexError also covers a file with no series), plus KeyError,
+# ZeroDivisionError and RuntimeError from inconsistent shape metadata
+# (ImageJ/OME/shaped descriptions). The try that catches these holds a
+# single tifffile expression, so no error of this module can be caught by it.
+_TIFF_SERIES_ERRORS = _TIFF_PARSE_ERRORS + (
+    KeyError, ZeroDivisionError, RuntimeError,
+)
+
+
+def _tag_int(page: tifffile.TiffPage, code: int) -> int | None:
+    """
+    The first value of tag `code` of a full TiffPage, as an int; None if the
+    tag is absent or its value is not an integer (a corrupt tag, e.g. stored
+    as UNDEFINED bytes, which no TIFF reader interprets as a compression).
+    """
+    tag = page.tags.get(code)
+    if tag is None:
+        return None
+    value = tag.value
+    if isinstance(value, (tuple, list)):
+        if not value:
+            return None
+        value = value[0]
+    if not isinstance(value, (int, np.integer)):
+        return None
+    return int(value)
+
+
+def detect_lossy_jpeg(path: str | Path) -> str | None:
+    """
+    Return None if the file is acceptable, or a short description of the
+    JPEG coding found (JPEG_FILE, "TIFF with JPEG compression
+    (Compression = 7)", ...).
+
+    Metadata only: no pixel data is decoded. Qt-free.
+
+    For a TIFF, only the pages the loaders actually read as image data are
+    checked:
+    - the first IFD of the main chain (Pillow frame 0: load_tiff_source,
+      load_image_uint16, load_multichannel_tiff for single/RGB files);
+    - tifffile's series[0].levels[0].pages[0] (load_tiff_source fallback);
+    - every main-chain IFD that is not flagged reduced-resolution
+      (NewSubfileType bit 0): the frames load_multichannel_tiff reads as
+      channels.
+    SubIFDs (which Pillow never follows) and reduced-resolution main-chain
+    pages (thumbnails, pyramid levels) are not checked, so a tiled,
+    pyramidal LI-COR export is not rejected because of its lower levels.
+
+    Every checked page is a full TiffPage: the main-chain IFDs are read with
+    aspage=True BEFORE tif.series is touched (series detection may replace
+    cached pages with tag-less TiffFrames, e.g. for OME-TIFF), and the
+    series is used only to learn which index it reads.
+
+    Malformed files: if tifffile cannot open the file, None (the loader
+    reports it as before). An individual IFD tifffile cannot parse is
+    skipped, and the remaining pages are still checked; if series detection
+    fails, no loader can read the file through the tifffile fallback either,
+    so only the main-chain pages are checked. Any other exception propagates.
+    """
+    if is_jpeg(path):
+        return JPEG_FILE
+
+    with open(str(path), "rb") as f:
+        header = f.read(4)
+    if header not in _TIFF_MAGICS:
+        return None
+
+    try:
+        tif = tifffile.TiffFile(str(path))
+    except _TIFF_PARSE_ERRORS:
+        return None
+
+    with tif:
+        main: dict[int, tifffile.TiffPage] = {}
+        for i in range(len(tif.pages)):
+            try:
+                main[i] = tif.pages.get(i, aspage=True)
+            except _TIFF_PARSE_ERRORS:
+                continue  # tifffile cannot parse this IFD: skip it, check the rest
+
+        indices = {0}
+        for i, page in main.items():
+            subfile = _tag_int(page, 254)  # NewSubfileType
+            if subfile is None or not (subfile & 1):
+                indices.add(i)
+
+        try:
+            series_page = tif.series[0].levels[0].pages[0]
+        except _TIFF_SERIES_ERRORS:
+            series_page = None
+        series_index = getattr(series_page, "index", None)
+        if isinstance(series_index, int):
+            indices.add(series_index)
+
+        n_main = len(tif.pages)
+        for i in sorted(indices):
+            page = main.get(i)
+            if page is None:
+                continue
+            value = _tag_int(page, 259)  # Compression
+            if value in _JPEG_TIFF_COMPRESSIONS:
+                where = f", page {i + 1} of {n_main}" if n_main > 1 else ""
+                return (
+                    f"TIFF with {_JPEG_TIFF_COMPRESSIONS[value]} compression "
+                    f"(Compression = {value}{where})"
+                )
+
+    return None
 
 
 def get_bit_depth(path: str | Path) -> int:

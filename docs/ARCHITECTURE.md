@@ -274,11 +274,30 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, 
 ## Integrity reporting (`integrity.py`)
 
 `build_integrity_report()` constructs project metadata, panel layout, and a
-per-blot provenance record. For each blot, `_asset_info()` opens the stored
-original, re-verifies its SHA-256, and records bit depth, dimensions, and mode;
-8-bit assets get a `bit_depth_warning`, highlighted amber in the HTML report.
+per-blot provenance record. For each asset (blot source, NIR channel source,
+membrane overlay), `_asset_info()` opens the stored original, re-verifies its
+SHA-256, and records bit depth, dimensions, and mode; 8-bit assets get a
+`bit_depth_warning`, highlighted amber in the HTML report. It also records
+`lossy_jpeg` (what `image_utils.detect_lossy_jpeg()` finds in the stored
+original: a JPEG file or a JPEG-compressed TIFF, which can reach the store
+from a 1.0.0–1.0.2 project or a `.pbarchive` import) and a
+`lossy_jpeg_warning`, shown as a red row in the HTML report.
+
+Each blot record carries `modality`, `display_name`, `antibody_name`, the
+blot-level `operations` (crop, rotation, flips, levels, invert) and
+`channels`: `[]` for ECL blots, and for NIR blots one record per channel, in
+model order, built by `_channel_record()`. A channel record holds the
+channel's identity and labels, `crop_source` (`"channel"` or
+`"blot_fallback"`), its effective `crop` (`Blot.get_channel_crop`), the
+`native_crop_px` actually cut (`native_crop_size(project, blot)`, as the
+renderer uses), its own display fields (levels, invert, rotation, flips,
+`gamma_warning`; `_channel_display_fields()`), and `source_image`: the
+channel asset's `_asset_info()`, with crop-region saturation computed on that
+channel's effective crop. The HTML report shows one sub-row per channel under
+its blot.
+
 A detailed variant embeds the full chronological operation log. The schema is
-`pysternblot.integrity_report.v3` (`…detailed_integrity_report.v3`).
+`pysternblot.integrity_report.v4` (`…detailed_integrity_report.v4`).
 
 `collect_exports()` derives the report's `exports` from the operation log:
 every `export_generated` entry (which records `path`, `format`, `sha256` and

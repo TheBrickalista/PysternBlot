@@ -122,7 +122,14 @@ support quantification.
   8-bit badge appears on the blot, the bit depth is recorded in the integrity
   report, and a warning fires at export so the limitation can be disclosed.
 - **JPEG is refused** outright — lossy compression permanently alters pixel
-  values and is incompatible with quantitative work.
+  values and is incompatible with quantitative work. This includes a TIFF
+  whose pixels are JPEG-compressed inside the TIFF container.
+
+A JPEG-coded source can still be present in a project created before JPEG was
+refused (1.0.0–1.0.2), or in one imported from a `.pbarchive`. The integrity
+report flags it: every stored source, NIR channel source and membrane overlay
+that is JPEG-coded is named, with a warning that its intensities carry
+compression losses and that it is unsuitable for quantification.
 
 ## The gamma flag
 
@@ -162,7 +169,8 @@ note, not flagged.
 Saturation is assessed on the **source array exactly as imported** — before
 any levels, gamma, rotation, or flip — because saturation is a property of the
 acquisition, not of how it is currently displayed. The integrity report shows
-two results for each blot:
+two results for each blot, and for each NIR channel (each channel has its own
+source file and, optionally, its own crop):
 
 - **Whole image** — the fixed assessment recorded at import. This does not
   change as the project is edited.

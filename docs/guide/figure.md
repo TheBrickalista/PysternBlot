@@ -111,7 +111,7 @@ canvas: they stay in image pixels.
 
 | Button | Output |
 |---|---|
-| **Export Integrity Report** | A provenance record covering SHA-256 hashes, crop coordinates, display levels, the operation log, and bit-depth flags |
+| **Export Integrity Report** | A provenance record covering SHA-256 hashes, crop coordinates, display levels (per channel for NIR blots), the operation log, and bit-depth and lossy-source flags |
 | **Export Detailed Report** | An extended report with full per-operation detail |
 
 See [Provenance and integrity](../concepts/provenance.md) for what these reports

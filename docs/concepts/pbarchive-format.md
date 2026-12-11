@@ -11,7 +11,7 @@ A `.pbarchive` packages the complete provenance bundle for one or more projects:
 
 - The **original source images**, byte-for-byte as imported
 - The **operation log** — every adjustment, crop, annotation, and export event
-- The **integrity report**, including SHA-256 hashes and bit-depth flags
+- A **manifest** listing the archived projects and assets with their SHA-256 hashes
 - Project structure and metadata — names, panel order, legend layout, ladder
   presets
 

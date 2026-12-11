@@ -221,7 +221,7 @@ All export buttons are in the **Figure** tab.
 
 | Button | Output |
 |---|---|
-| **Export Integrity Report** | JSON + HTML provenance record — SHA-256 hashes, crop coordinates, levels, operation log, and bit-depth flags |
+| **Export Integrity Report** | JSON + HTML provenance record — SHA-256 hashes, crop coordinates, levels (per channel for NIR blots), operation log, and bit-depth and lossy-source flags |
 | **Export Detailed Report** | Extended version with full per-operation detail |
 
 ### Original image with markers (required by most journals)

@@ -8,6 +8,33 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Integrity report: one record per NIR channel.** The report used to
+  describe an NIR blot through its first channel only. Each NIR blot now
+  lists every channel: its own source file and SHA-256, wavelength, filter,
+  fluorophore, antibody and protein label, the crop it actually uses (its own,
+  or the blot's when it has none, marked as a fallback), its levels, gamma,
+  invert, rotation and flips, and crop-region saturation computed on that
+  channel's own image and crop. The HTML report shows one row per channel
+  under its blot.
+- **Integrity report: JPEG-coded sources are flagged.** A project created
+  before JPEG was refused (1.0.0–1.0.2), or imported from a `.pbarchive`, can
+  hold a JPEG file or a TIFF with JPEG-compressed pixels. The report now names
+  any such source (blot, NIR channel or membrane overlay) and warns that its
+  intensities carry compression losses and that it is unsuitable for
+  quantification; the HTML report shows the warning in red under that blot or
+  channel.
+- **Integrity report: flips, modality, display name and antibody.** Each
+  blot record now also gives its horizontal and vertical flip, its modality
+  (ECL or NIR fluorescence), its display name and its antibody. In the HTML
+  report a flip is shown next to the rotation when one is set.
+
+### Changed
+- **Integrity report schema v4.** The reports are now
+  `pysternblot.integrity_report.v4` and
+  `pysternblot.detailed_integrity_report.v4`. Every v3 field is kept with the
+  same meaning and value; v4 only adds fields.
+
 ### Fixed
 - **Readable in dark mode.** With the system in dark mode (macOS, Windows,
   or automatic light/dark switching), parts of the interface showed white
@@ -27,6 +54,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   view no longer suggests importing a PNG/JPG (JPEG is not accepted); it says
   the stored source image may be missing or unreadable and points to the
   integrity report.
+- **The `.pbarchive` documentation** no longer says an archive contains the
+  integrity report: it holds a manifest, the projects and the source images.
 
 ---
 

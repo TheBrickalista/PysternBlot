@@ -353,7 +353,7 @@ class TestCollectExports:
 
 
 # ===========================================================================
-# 5. Reports: exports, summary, schema v3, HTML table, strict JSON
+# 5. Reports: exports, summary, schema v4, HTML table, strict JSON
 # ===========================================================================
 
 def _reject_constant(token):
@@ -374,14 +374,14 @@ class TestReports:
         _log(project, "export_generated", field="final_svg", new_value="/legacy/figure.svg")
         return project, ok
 
-    def test_report_lists_exports_with_summary_and_schema_v3(self, tmp_path):
+    def test_report_lists_exports_with_summary_and_schema_v4(self, tmp_path):
         project, ok = self._project_with_exports(tmp_path)
         ws = Workspace(tmp_path / "ws")
         listed = tmp_path / "extra.txt"
         listed.write_text("x")
 
         report = build_integrity_report(project, ws, exported_files=[listed])
-        assert report["schema"] == "pysternblot.integrity_report.v3"
+        assert report["schema"] == "pysternblot.integrity_report.v4"
         assert [r["status"] for r in report["exports"]] == ["ok", "missing", "not_recorded", "listed"]
         listed_row = report["exports"][-1]
         assert listed_row["operation"] is None and listed_row["current_sha256"] == _sha(listed)
@@ -391,7 +391,7 @@ class TestReports:
         assert summary["total"] == 4
 
         detailed = build_detailed_integrity_report(project, ws)
-        assert detailed["schema"] == "pysternblot.detailed_integrity_report.v3"
+        assert detailed["schema"] == "pysternblot.detailed_integrity_report.v4"
         assert len(detailed["exports"]) == 3
 
     def test_html_table_and_strict_json(self, tmp_path):

@@ -48,7 +48,7 @@ All processing stays in 16-bit throughout, so no dynamic range is lost when you 
 - **Hash-chained operation log** — every entry is cryptographically bound to the one before it; the integrity report shows whether the chain verifies, is unchained (pre-existing project), partially chained, or broken, so accidental corruption is visible without implying more than tamper-evidence
 - **Clipping (saturation) detection** — flags full-scale pixels on import, distinguishing a genuinely saturated band from a harmless dust speck via erosion-based analysis; reported for both the whole image and the current crop region
 - **Byte-exact source file export** — export the original imported file untouched, alongside the existing annotated-context export, with post-copy SHA256 verification
-- **Integrity report** — one-click export of a JSON or HTML report with SHA256 hashes, operation log with chain-verification status, saturation flags, and crop/rotation metadata for every blot
+- **Integrity report** — one-click export of a JSON or HTML report with SHA256 hashes, operation log with chain-verification status, saturation flags, and crop/rotation metadata for every blot and every NIR channel, and a flag on any JPEG-coded source
 - **Export to SVG, PDF, PNG, and 16-bit TIFF** — SVG and PDF preserve text as editable objects for final tweaks in Illustrator or Affinity Designer
 - **Legend export zone** — draw an independent second region on the original image and export it as a PNG with the panel legend and molecular-weight markers drawn above it, for journals that require raw images annotated in context
 - **DNA gel support** *(coming soon)* — the same integrity pipeline extended to agarose gel electrophoresis, with DNA ladder annotation and band tracking

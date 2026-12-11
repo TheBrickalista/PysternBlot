@@ -19,7 +19,7 @@ The roadmap is organized from simplest to most complex tasks to minimize instabi
 Both export pipelines are implemented:
 
 - **4.1 Raster Export** — 16-bit TIFF and PNG, fully flattened, preserving dynamic range
-- **4.2 Editable Export** — SVG (priority), PDF, and EPS; each blot as an independent raster object, text and shapes as editable vector objects
+- **4.2 Editable Export** — SVG (priority) and PDF (EPS planned for 1.5.0); each blot as an independent raster object, text and shapes as editable vector objects
 - [x] ✅ `CropRectItem` — Inkscape-style handles: `HANDLE_VISUAL=8px`, `HANDLE_HIT=20px`; 4 corners (resize both axes) + 4 edge midpoints (resize one axis); cursor changes per zone
 
 ---

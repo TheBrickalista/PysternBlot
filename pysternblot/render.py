@@ -1318,7 +1318,8 @@ def build_provenance_scene(
     if pm.isNull():
         return _message(
             "Could not load blot image from workspace assets.\n"
-            "Try importing a PNG/JPG first; TIFF 16-bit may require a different loader."
+            "The stored source image may be missing or unreadable; "
+            "check the integrity report."
         )
 
     # Full blot image

@@ -23,7 +23,8 @@ import numpy as np
 from .. import overlay_display
 from ..models import Blot, AssetEntry, OperationLogEntry, SaturationStats
 from ..image_utils import (
-    is_jpeg,
+    JPEG_FILE,
+    detect_lossy_jpeg,
     get_bit_depth,
     load_image_as_uint16,
     load_tiff_source,
@@ -557,18 +558,36 @@ class _ProjectIOMixin:
 
     def _check_jpeg_and_8bit(self, path: str) -> bool:
         """Run JPEG rejection and 8-bit acknowledgement gate. Returns True to proceed, False to abort."""
-        if is_jpeg(path):
+        detected = detect_lossy_jpeg(path)
+        if detected is not None:
+            if detected == JPEG_FILE:
+                container = ""
+                remedy = (
+                    "Please re-export your scan as a TIFF from the scanner software."
+                )
+            else:
+                container = (
+                    "This file is a TIFF, but its pixels are JPEG-compressed "
+                    "inside the TIFF container, so it carries the same JPEG "
+                    "losses.\n\n"
+                )
+                remedy = (
+                    "Please re-export your scan from the scanner software as an "
+                    "uncompressed (or LZW/Deflate) TIFF."
+                )
             QMessageBox.critical(
                 self,
                 "Format not supported",
                 "JPEG files are not accepted by PysternBlot.\n\n"
-                "JPEG is a lossy format: pixel values are altered by compression "
+                f"Detected: {detected}.\n\n"
+                + container
+                + "JPEG is a lossy format: pixel values are altered by compression "
                 "artefacts, making intensity measurements unreliable. Scanner "
                 "software also typically applies auto-contrast and gamma correction "
                 "before JPEG export, introducing additional unknown transformations.\n\n"
                 "Many journals explicitly prohibit JPEG source images for western "
-                "blot figures. Please re-export your scan as a TIFF from the "
-                "scanner software.",
+                "blot figures. "
+                + remedy,
             )
             return False
 

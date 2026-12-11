@@ -299,6 +299,16 @@ its blot.
 A detailed variant embeds the full chronological operation log. The schema is
 `pysternblot.integrity_report.v4` (`…detailed_integrity_report.v4`).
 
+`write_integrity_html()` treats every report value as untrusted, since labels,
+names, ids, the operation log and acquisition metadata can come from an
+imported `.pbarchive` or from a source file's tags. Every value is escaped
+with `_esc()` (`html.escape(str(value), quote=True)`), and markup produced on
+purpose, such as `<br>`, is joined around the escaped parts. The page carries a
+Content-Security-Policy (`REPORT_CSP`) that forbids all scripts and external
+loads. Malformed acquisition metadata (a string where a number is expected, a
+scalar where a list or dict is expected) is shown as text rather than making
+the report fail.
+
 `collect_exports()` derives the report's `exports` from the operation log:
 every `export_generated` entry (which records `path`, `format`, `sha256` and
 `size_bytes` of the written file) and every `source_asset_exported` entry is

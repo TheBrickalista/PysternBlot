@@ -57,6 +57,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - **The `.pbarchive` documentation** no longer says an archive contains the
   integrity report: it holds a manifest, the projects and the source images.
 
+### Security
+- **The HTML integrity report escapes every value and forbids scripts.**
+  Labels, names, ids, operation-log entries and acquisition metadata can come
+  from an imported `.pbarchive` or from the tags of a source file, and some
+  were written into the HTML report as markup: a crafted archive or file could
+  make the report run script when opened in a browser. Every value is now
+  shown as text, and the report carries a Content-Security-Policy that blocks
+  all scripts and external loads. The report also no longer fails on
+  malformed acquisition metadata from an imported archive: an unexpected
+  value is shown as text.
+
 ---
 
 ## [1.4.0] — 2026-12-06

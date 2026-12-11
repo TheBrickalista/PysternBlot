@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import functools
 import html
 import json
+import numbers
 import platform
 from datetime import datetime, timezone
 from pathlib import Path
@@ -621,6 +623,26 @@ def write_integrity_json(report: dict[str, Any], path: str | Path) -> Path:
     return path
 
 
+# --- HTML report -----------------------------------------------------------
+# Every value interpolated into the HTML goes through _esc: report values can
+# come from an imported .pbarchive (labels, names, ids, the operation log) or
+# from a crafted source file's tags (acquisition metadata). Markup produced on
+# purpose (<br>, <b>, <code>, <td style=...>) stays outside the escaped parts.
+
+def _esc(value: Any, *, blank_none: bool = False) -> str:
+    """html.escape(str(value), quote=True); None as '' if blank_none."""
+    if value is None and blank_none:
+        return ""
+    return html.escape(str(value), quote=True)
+
+
+# Defence in depth: no script, no external or embedded load of any kind
+# (the report embeds no images). style-src covers the <style> block and the
+# style= attributes; base-uri and form-action do not fall back to
+# default-src, so they are stated explicitly.
+REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+
+
 _EXPORT_STATUS_STYLE = {
     "ok": "background:#dcfce7;color:#166534;font-weight:bold;",
     "changed": "background:#fee2e2;color:#991b1b;font-weight:bold;",
@@ -650,7 +672,7 @@ _EXPORT_STATUS_TEXT = {
 def _exports_html(exports: list[dict[str, Any]]) -> str:
     """The "Exported files" table. Every interpolated value is escaped:
     paths are chosen by the user."""
-    esc = lambda v: html.escape("" if v is None else str(v))  # noqa: E731
+    esc = functools.partial(_esc, blank_none=True)
     intro = (
         "<p>The recorded SHA-256 identifies each file as written by Pystern Blot. "
         "Files re-encoded downstream (e.g. by a journal's submission system) will not match.</p>"
@@ -707,7 +729,7 @@ def _exports_html(exports: list[dict[str, Any]]) -> str:
 def _canvas_html(panel: dict[str, Any]) -> str:
     """The "Canvas" section (only for a project with a canvas)."""
     canvas = panel.get("canvas")
-    esc = lambda v: html.escape("" if v is None else str(v))  # noqa: E731
+    esc = functools.partial(_esc, blank_none=True)
     if "canvas_unrecognized" in panel:
         return (
             "<h2>Canvas</h2>\n"
@@ -746,7 +768,7 @@ _AMBER = "background:#fef3c7;color:#92400e;font-weight:bold;"
 _RED = "background:#fee2e2;color:#991b1b;font-weight:bold;"
 
 
-def _bit_depth_cells(src: dict[str, Any], esc=str) -> tuple[str, str]:
+def _bit_depth_cells(src: dict[str, Any]) -> tuple[str, str]:
     """(bit-depth <td>, bit-depth warning text) for one source image."""
     sample_format_val = src.get("sample_format")
     source_bits_val = src.get("source_bits")
@@ -762,21 +784,21 @@ def _bit_depth_cells(src: dict[str, Any], esc=str) -> tuple[str, str]:
     if src.get("bit_depth") == 8:
         bit_depth_cell = (
             f'<td style="{_AMBER}">'
-            f"8-bit ⚠ Not recommended for quantification{esc(depth_suffix)}</td>"
+            f"8-bit ⚠ Not recommended for quantification{_esc(depth_suffix)}</td>"
         )
     else:
-        bit_depth_cell = f'<td>{esc(src.get("bit_depth", ""))}{esc(depth_suffix)}</td>'
+        bit_depth_cell = f'<td>{_esc(src.get("bit_depth", ""))}{_esc(depth_suffix)}</td>'
 
-    return bit_depth_cell, esc(src.get("bit_depth_warning") or "")
+    return bit_depth_cell, _esc(src.get("bit_depth_warning") or "")
 
 
-def _gamma_cell(gamma_warning_val: str, esc=str) -> str:
+def _gamma_cell(gamma_warning_val: str) -> str:
     if gamma_warning_val:
-        return f'<td style="{_AMBER}">{esc(gamma_warning_val)}</td>'
+        return f'<td style="{_AMBER}">{_esc(gamma_warning_val)}</td>'
     return "<td></td>"
 
 
-def _saturation_cell(src: dict[str, Any], esc=str) -> str:
+def _saturation_cell(src: dict[str, Any]) -> str:
     """Whole-image and crop-region saturation <td> for one source image."""
     sat_severity, sat_message = _saturation_message(src.get("saturation"))
     crop_severity, crop_message = _saturation_crop_message(src.get("saturation_crop_region"))
@@ -795,56 +817,78 @@ def _saturation_cell(src: dict[str, Any], esc=str) -> str:
         sat_style = "background:#f3f4f6;color:#4b5563;"
     else:
         sat_style = ""
-    return f'<td style="{sat_style}">{"<br>".join(esc(line) for line in sat_lines)}</td>'
+    return f'<td style="{sat_style}">{"<br>".join(_esc(line) for line in sat_lines)}</td>'
 
 
-def _acquisition_cell(src: dict[str, Any], esc=str) -> str:
-    """Acquisition-metadata <td> for one source image."""
+def _is_number(value: Any) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _acquisition_cell(src: dict[str, Any]) -> str:
+    """
+    Acquisition-metadata <td> for one source image. Never raises:
+    acquisition_metadata is a free dict that an imported .pbarchive or a
+    crafted file's tags can fill with anything. A value of the expected type
+    renders exactly as before; any other value is shown as str(value).
+    Every value is escaped.
+    """
     acq = src.get("acquisition_metadata") or {}
-    if not acq:
+    if not isinstance(acq, dict) or not acq:
         return "<td></td>"
+
+    def pairs(value: Any) -> str:
+        # "k=v, ..." for a dict; str(value) for anything else.
+        if isinstance(value, dict):
+            return ", ".join(f"{k}={v}" for k, v in value.items())
+        return str(value)
+
     acq_parts = []
     if acq.get("channel") is not None:
-        acq_parts.append(f"<b>Channel: {esc(acq['channel'])}</b>")
+        acq_parts.append(f"<b>Channel: {_esc(acq['channel'])}</b>")
     if acq.get("model"):
-        acq_parts.append(f"Instrument: {esc(acq['model'])}")
+        acq_parts.append(f"Instrument: {_esc(acq['model'])}")
     if acq.get("instrument_serial"):
-        acq_parts.append(f"Serial: {esc(acq['instrument_serial'])}")
+        acq_parts.append(f"Serial: {_esc(acq['instrument_serial'])}")
     if acq.get("serial_number"):
-        acq_parts.append(f"Serial: {esc(acq['serial_number'])}")
+        acq_parts.append(f"Serial: {_esc(acq['serial_number'])}")
     if acq.get("imaging_mode"):
-        acq_parts.append(f"Mode: {esc(acq['imaging_mode'])}")
+        acq_parts.append(f"Mode: {_esc(acq['imaging_mode'])}")
     if acq.get("exposure_s") is not None:
-        acq_parts.append(f"Exposure: {esc(format(acq['exposure_s'], 'g'))} s")
+        exposure = acq["exposure_s"]
+        exposure_text = format(exposure, "g") if _is_number(exposure) else str(exposure)
+        acq_parts.append(f"Exposure: {_esc(exposure_text)} s")
     if acq.get("binning"):
-        acq_parts.append(f"Binning: {esc(acq['binning'])}")
+        acq_parts.append(f"Binning: {_esc(acq['binning'])}")
     if acq.get("image_area_mm"):
         area = acq["image_area_mm"]
-        acq_parts.append(f"Image area: {esc(area[0])} × {esc(area[1])} mm")
+        if isinstance(area, (list, tuple)) and len(area) >= 2:
+            acq_parts.append(f"Image area: {_esc(area[0])} × {_esc(area[1])} mm")
+        else:
+            acq_parts.append(f"Image area: {_esc(area)} mm")
     if acq.get("software"):
-        acq_parts.append(f"Software: {esc(acq['software'])}")
+        acq_parts.append(f"Software: {_esc(acq['software'])}")
     if acq.get("datetime"):
-        acq_parts.append(f"Acquired: {esc(acq['datetime'])}")
+        acq_parts.append(f"Acquired: {_esc(acq['datetime'])}")
     if acq.get("pixel_size_um") is not None:
-        acq_parts.append(f"Pixel size: {float(acq['pixel_size_um']):.1f} µm")
+        px = acq["pixel_size_um"]
+        px_text = f"{float(px):.1f}" if _is_number(px) else str(px)
+        acq_parts.append(f"Pixel size: {_esc(px_text)} µm")
     if acq.get("scale_type"):
-        acq_parts.append(f"<b>Scale: {esc(acq['scale_type'])}</b>")
+        acq_parts.append(f"<b>Scale: {_esc(acq['scale_type'])}</b>")
     if acq.get("scan_mode"):
-        acq_parts.append(f"Mode: {esc(acq['scan_mode'])}")
+        acq_parts.append(f"Mode: {_esc(acq['scan_mode'])}")
     if acq.get("scan_speed"):
-        acq_parts.append(f"Speed: {esc(acq['scan_speed'])}")
+        acq_parts.append(f"Speed: {_esc(acq['scan_speed'])}")
     if acq.get("laser_name"):
-        acq_parts.append(f"Laser: {esc(acq['laser_name'])}")
+        acq_parts.append(f"Laser: {_esc(acq['laser_name'])}")
     if acq.get("pmt_voltage") is not None:
-        acq_parts.append(f"PMT: {esc(acq['pmt_voltage'])} V")
+        acq_parts.append(f"PMT: {_esc(acq['pmt_voltage'])} V")
     if acq.get("laser_power_mode"):
-        acq_parts.append(f"Laser power: {esc(acq['laser_power_mode'])}")
+        acq_parts.append(f"Laser power: {_esc(acq['laser_power_mode'])}")
     if acq.get("corrections"):
-        corr_str = ", ".join(f"{k}={v}" for k, v in acq["corrections"].items())
-        acq_parts.append(f"Corrections: {esc(corr_str)}")
+        acq_parts.append(f"Corrections: {_esc(pairs(acq['corrections']))}")
     if acq.get("signal_process"):
-        sp_str = ", ".join(f"{k}={v}" for k, v in acq["signal_process"].items())
-        acq_parts.append(f"Signal: {esc(sp_str)}")
+        acq_parts.append(f"Signal: {_esc(pairs(acq['signal_process']))}")
     return f'<td style="font-size:11px;">{"<br>".join(acq_parts)}</td>'
 
 
@@ -863,7 +907,7 @@ def _lossy_row(label: str, src: dict[str, Any] | None) -> str:
         return ""
     return f"""
         <tr>
-          <td colspan="14" style="{_RED}">⚠ {html.escape(label)}: {html.escape(warning)}</td>
+          <td colspan="14" style="{_RED}">⚠ {_esc(label)}: {_esc(warning)}</td>
         </tr>
         """
 
@@ -871,9 +915,7 @@ def _lossy_row(label: str, src: dict[str, Any] | None) -> str:
 def _channel_row(blot_id: str, ch: dict[str, Any]) -> str:
     """One NIR channel sub-row, in the blot table's 14 columns. Every value
     is escaped."""
-    def e(value: Any) -> str:
-        return html.escape(str(value))
-
+    e = _esc
     src = ch["source_image"]
 
     name = ch.get("channel_label") or (
@@ -887,7 +929,7 @@ def _channel_row(blot_id: str, ch: dict[str, Any]) -> str:
     if ch.get("antibody_name"):
         protein += f'<br>Antibody: {e(ch["antibody_name"])}'
 
-    bit_depth_cell, warning_text = _bit_depth_cells(src, esc=e)
+    bit_depth_cell, warning_text = _bit_depth_cells(src)
     crop = ch["crop"]
     native = ch["native_crop_px"]
     crop_text = f'x={e(crop["x"])}, y={e(crop["y"])}, w={e(native["w"])}, h={e(native["h"])}'
@@ -902,9 +944,9 @@ def _channel_row(blot_id: str, ch: dict[str, Any]) -> str:
           <td>{e(src["filename"])}<br><code>{e(src["sha256"])}</code></td>
           {bit_depth_cell}
           <td>{warning_text}</td>
-          {_gamma_cell(ch.get("gamma_warning") or "", esc=e)}
-          {_saturation_cell(src, esc=e)}
-          {_acquisition_cell(src, esc=e)}
+          {_gamma_cell(ch.get("gamma_warning") or "")}
+          {_saturation_cell(src)}
+          {_acquisition_cell(src)}
           <td>{e(src["width_px"])} × {e(src["height_px"])}</td>
           <td>— (blot)</td>
           <td>{crop_text}</td>
@@ -952,7 +994,10 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
         scale_style = (
             "background:#fef3c7;color:#92400e;font-weight:bold;" if scale.get("warnings") else ""
         )
-        scale_cell = f'<td style="font-size:11px;{scale_style}">{"<br>".join(scale_parts)}</td>'
+        scale_cell = (
+            f'<td style="font-size:11px;{scale_style}">'
+            f'{"<br>".join(_esc(part) for part in scale_parts)}</td>'
+        )
         native = scale.get("native_crop_px") or {}
         crop_size = (
             f'w={native["w"]}, h={native["h"]}' if native
@@ -961,20 +1006,20 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
 
         rows.append(f"""
         <tr>
-          <td>{blot["blot_id"]}</td>
-          <td>{blot["protein_label"]["text"]}</td>
-          <td><code>{src["sha256"]}</code></td>
+          <td>{_esc(blot["blot_id"])}</td>
+          <td>{_esc(blot["protein_label"]["text"])}</td>
+          <td><code>{_esc(src["sha256"])}</code></td>
           {bit_depth_cell}
           <td>{warning_text}</td>
           {gamma_cell}
           {saturation_cell}
           {acq_cell}
-          <td>{src["width_px"]} × {src["height_px"]}</td>
+          <td>{_esc(src["width_px"])} × {_esc(src["height_px"])}</td>
           {scale_cell}
-          <td>x={ops["crop"]["x"]}, y={ops["crop"]["y"]}, {crop_size}</td>
-          <td>{ops["rotation_deg"]}{_flip_suffix(ops)}</td>
-          <td>{ops["levels"]["black"]}–{ops["levels"]["white"]}, γ={ops["levels"]["gamma"]}</td>
-          <td>{overlay["present"]}</td>
+          <td>x={_esc(ops["crop"]["x"])}, y={_esc(ops["crop"]["y"])}, {_esc(crop_size)}</td>
+          <td>{_esc(ops["rotation_deg"])}{_esc(_flip_suffix(ops))}</td>
+          <td>{_esc(ops["levels"]["black"])}–{_esc(ops["levels"]["white"])}, γ={_esc(ops["levels"]["gamma"])}</td>
+          <td>{_esc(overlay["present"])}</td>
         </tr>
         """)
         rows.append(_lossy_row(f'{blot["blot_id"]} source', src))
@@ -990,14 +1035,14 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
     for entry in report.get("operation_log", []):
         operation_rows.append(f"""
         <tr>
-          <td>{entry.get("timestamp_utc", "")}</td>
-          <td>{entry.get("operation", "")}</td>
-          <td>{entry.get("target_type", "") or ""}</td>
-          <td>{entry.get("target_id", "") or ""}</td>
-          <td>{entry.get("field", "") or ""}</td>
-          <td><code>{json.dumps(entry.get("old_value", None), ensure_ascii=False)}</code></td>
-          <td><code>{json.dumps(entry.get("new_value", None), ensure_ascii=False)}</code></td>
-          <td>{entry.get("note", "") or ""}</td>
+          <td>{_esc(entry.get("timestamp_utc", ""))}</td>
+          <td>{_esc(entry.get("operation", ""))}</td>
+          <td>{_esc(entry.get("target_type", "") or "")}</td>
+          <td>{_esc(entry.get("target_id", "") or "")}</td>
+          <td>{_esc(entry.get("field", "") or "")}</td>
+          <td><code>{_esc(json.dumps(entry.get("old_value", None), ensure_ascii=False))}</code></td>
+          <td><code>{_esc(json.dumps(entry.get("new_value", None), ensure_ascii=False))}</code></td>
+          <td>{_esc(entry.get("note", "") or "")}</td>
         </tr>
         """)
 
@@ -1011,7 +1056,7 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
         "broken": "background:#fee2e2;color:#991b1b;font-weight:bold;",
     }.get(chain_status, "")
     chain_line = (
-        f'<p style="{chain_style}padding:6px;">{chain_message}</p>' if chain_message else ""
+        f'<p style="{chain_style}padding:6px;">{_esc(chain_message)}</p>' if chain_message else ""
     )
 
     operation_section = ""
@@ -1042,7 +1087,7 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
 
     panel_scale_warnings = (report.get("panel") or {}).get("physical_scale_warnings") or []
     scale_warnings_html = "".join(
-        f'<p style="background:#fef3c7;color:#92400e;font-weight:bold;padding:6px;">⚠ {w}</p>'
+        f'<p style="background:#fef3c7;color:#92400e;font-weight:bold;padding:6px;">⚠ {_esc(w)}</p>'
         for w in panel_scale_warnings
     )
 
@@ -1050,6 +1095,7 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{REPORT_CSP}">
 <title>Pystern Blot integrity report</title>
 <style>
 body {{ font-family: Arial, sans-serif; margin: 32px; color: #222; }}
@@ -1065,11 +1111,11 @@ code {{ font-size: 11px; word-break: break-all; }}
 <h1>Pystern Blot integrity report</h1>
 
 <div class="summary">
-<p><strong>Project:</strong> {report["project"]["name"]}</p>
-<p><strong>Project ID:</strong> {report["project"]["id"]}</p>
-<p><strong>Created UTC:</strong> {report["created_utc"]}</p>
-<p><strong>Pystern Blot version:</strong> {report["pysternblot_version"]}</p>
-<p><strong>Schema:</strong> {report["schema"]}</p>
+<p><strong>Project:</strong> {_esc(report["project"]["name"])}</p>
+<p><strong>Project ID:</strong> {_esc(report["project"]["id"])}</p>
+<p><strong>Created UTC:</strong> {_esc(report["created_utc"])}</p>
+<p><strong>Pystern Blot version:</strong> {_esc(report["pysternblot_version"])}</p>
+<p><strong>Schema:</strong> {_esc(report["schema"])}</p>
 </div>
 {scale_warnings_html}
 

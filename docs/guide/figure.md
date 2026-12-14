@@ -8,6 +8,7 @@ in the preview area below the controls.
 
 | Control | Function |
 |---|---|
+| **Figure** | Where this panel appears in the publication, e.g. *Fig. 2B* or *Fig. S3A*; shown in the integrity report. Each change is recorded in the project's log |
 | **Outline** | Toggles a border around each panel |
 | **Width** | Sets the outline width (1–10; with a canvas, 0.5 pt per step) |
 | **Refresh** | Regenerates the figure preview after changes |

@@ -436,6 +436,17 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.final_refresh_btn.clicked.connect(lambda: self.refresh_previews())
         final_top.addWidget(self.final_refresh_btn)
 
+        # Figure reference: where this panel appears in the publication.
+        final_top.addWidget(QLabel("Figure"))
+        self.figure_reference_edit = QLineEdit()
+        self.figure_reference_edit.setPlaceholderText("e.g. Fig. 2B")
+        self.figure_reference_edit.setToolTip(
+            "Where this panel appears in the publication (e.g. Fig. 2B, Fig. S3A). "
+            "Shown in the integrity report.")
+        self.figure_reference_edit.setFixedWidth(90)
+        self.figure_reference_edit.editingFinished.connect(self._on_figure_reference_edited)
+        final_top.addWidget(self.figure_reference_edit)
+
         # Canvas: the panel's final printed size (canvas.py); "No canvas"
         # keeps the figure sized by its images, as before.
         self.canvas_btn = QPushButton("Canvas…")
@@ -1628,6 +1639,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
 
         self._populate_prov_blot_combo()
         self._update_prov_label()
+        self._sync_figure_reference_edit()
         blot = self._get_active_blot()
         if not blot:
             self._sync_overlay_display_controls(None)
@@ -3619,6 +3631,48 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self._save_project()
         self._populate_prov_blot_combo()
         self._refresh_final_only(fit=True)
+
+    @staticmethod
+    def _normalize_figure_reference(text) -> str | None:
+        """Free text, trimmed; empty means not set (None)."""
+        text = (text or "").strip()
+        return text or None
+
+    def _sync_figure_reference_edit(self) -> None:
+        value = self.current_project.panel.figure_reference if self.current_project else None
+        self.figure_reference_edit.blockSignals(True)
+        self.figure_reference_edit.setText(value or "")
+        self.figure_reference_edit.blockSignals(False)
+
+    def set_figure_reference(self, text) -> bool:
+        """Set panel.figure_reference through one logged
+        figure_reference_changed entry (old -> new), then save. Every place
+        that changes it goes through here (the Figure tab field; the blot
+        transparency export dialog). Returns True if the value changed.
+        Refused, after saying so, on a read-only project."""
+        if not self.current_project:
+            return False
+        new = self._normalize_figure_reference(text)
+        old = self.current_project.panel.figure_reference
+        if new == old:
+            return False
+        if self._refuse_if_read_only("change the figure reference"):
+            return False
+        self.current_project.panel.figure_reference = new
+        self.log_operation(
+            "figure_reference_changed",
+            target_type="project",
+            target_id=self.current_project.project.id,
+            field="panel.figure_reference",
+            old_value=old,
+            new_value=new,
+        )
+        self._save_project()
+        return True
+
+    def _on_figure_reference_edited(self) -> None:
+        self.set_figure_reference(self.figure_reference_edit.text())
+        self._sync_figure_reference_edit()      # trimmed, or reverted if refused
 
     def _on_border_toggled(self, checked: bool):
         if not self.current_project:

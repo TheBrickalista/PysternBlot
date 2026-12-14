@@ -319,6 +319,7 @@ class TestEcl:
         assert ops.pop("flip_horizontal") is False      # v4 additions
         assert ops.pop("flip_vertical") is False
         assert ops.pop("levels_clipping")["warning"] is None
+        assert ops.pop("native_crop_px") == {"w": TEMPLATE_W, "h": TEMPLATE_H}
         assert ops == {
             "crop": {"x": 5.0, "y": 6.0, "w": TEMPLATE_W, "h": TEMPLATE_H,
                      "mode": "absolute", "ladder_anchor": None},

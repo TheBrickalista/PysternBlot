@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QGraphicsScene
+from PySide6.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox, QGraphicsScene
 from PySide6.QtGui import QPainter, QImage, QImageWriter, QPdfWriter, QPageSize, QPen
 from PySide6.QtCore import Qt, QMarginsF, QRectF, QRect, QSize, QSizeF
 from PySide6.QtSvg import QSvgGenerator
@@ -33,6 +33,7 @@ from ..render import (
     default_legend_zone,
     draw_legend_into_scene,
     _load_rotated_display_pixmap,
+    _render_rows,
     _band_visible_on_channel,
     _marker_channel_key,
     text_size,
@@ -46,6 +47,8 @@ from ..integrity import (
 from ..models import CropTemplate
 from ..physical_scale import native_crop_size
 from ..storage import sha256_file
+from ..transparency import write_blot_transparency_pdf
+from .transparency_dialog import BlotTransparencyDialog
 
 
 # Final-figure PDF and SVG share one size, 1 scene unit = 1 pt (QSvgGenerator's
@@ -1178,59 +1181,182 @@ class _ExportMixin:
             return
 
         try:
+            rows = []
             for blot in self.current_project.panel.blots:
                 if blot.is_nir():
-                    for ch in sorted(blot.channels, key=lambda c: c.channel_index):
-                        asset = self.current_project.assets.get(ch.asset_sha256)
-                        original_source_path = asset.original_source_path if asset else None
-                        src_path = self.workspace.asset_original_file(ch.asset_sha256)
-                        basename = _source_export_basename(blot.id, original_source_path)
-                        base = str(Path(folder) / f"{basename}_source{src_path.suffix or '.tif'}")
-                        ch_path = _nir_channel_path(base, ch.channel_index, ch.wavelength_nm)
-
-                        try:
-                            _copy_verified_source_asset(self.workspace, ch.asset_sha256, ch_path)
-                        except Exception as e:
-                            raise RuntimeError(
-                                f"Blot {blot.id} (channel {ch.channel_index}): {e}"
-                            ) from e
-
-                        self.log_operation(
-                            "source_asset_exported",
-                            target_type="export",
-                            target_id=blot.id,
-                            asset_sha256=ch.asset_sha256,
-                            field="source_asset",
-                            old_value=None,
-                            new_value=ch_path,
-                        )
+                    rows += [(blot, ch) for ch in sorted(blot.channels, key=lambda c: c.channel_index)]
                 else:
-                    asset = self.current_project.assets.get(blot.asset_sha256)
-                    original_source_path = asset.original_source_path if asset else None
-                    src_path = self.workspace.asset_original_file(blot.asset_sha256)
-                    basename = _source_export_basename(blot.id, original_source_path)
-                    dest_path = str(Path(folder) / f"{basename}_source{src_path.suffix or '.bin'}")
-
-                    try:
-                        _copy_verified_source_asset(self.workspace, blot.asset_sha256, dest_path)
-                    except Exception as e:
-                        raise RuntimeError(f"Blot {blot.id}: {e}") from e
-
-                    self.log_operation(
-                        "source_asset_exported",
-                        target_type="export",
-                        target_id=blot.id,
-                        asset_sha256=blot.asset_sha256,
-                        field="source_asset",
-                        old_value=None,
-                        new_value=dest_path,
-                    )
+                    rows.append((blot, None))
+            self._export_source_rows(folder, rows)
             self._save_project()
 
             QMessageBox.information(self, "Exported", f"Saved source files to:\n{folder}")
 
         except Exception as e:
             QMessageBox.critical(self, "Export error", str(e))
+
+    def _source_export_dest(self, folder, blot, ch) -> str:
+        """Where the source export writes the source of an ECL blot (ch
+        None) or of one NIR channel."""
+        sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
+        asset = self.current_project.assets.get(sha)
+        original_source_path = asset.original_source_path if asset else None
+        src_path = self.workspace.asset_original_file(sha)
+        basename = _source_export_basename(blot.id, original_source_path)
+        if ch is not None:
+            base = str(Path(folder) / f"{basename}_source{src_path.suffix or '.tif'}")
+            return _nir_channel_path(base, ch.channel_index, ch.wavelength_nm)
+        return str(Path(folder) / f"{basename}_source{src_path.suffix or '.bin'}")
+
+    def _export_source_rows(self, folder, rows) -> list[str]:
+        """Copy the source of each (blot, channel or None) byte for byte into
+        folder, verified, each logged as source_asset_exported. Returns the
+        written paths. The caller saves."""
+        written = []
+        for blot, ch in rows:
+            sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
+            dest = self._source_export_dest(folder, blot, ch)
+            try:
+                _copy_verified_source_asset(self.workspace, sha, dest)
+            except Exception as e:
+                where = f"Blot {blot.id} (channel {ch.channel_index})" if ch is not None else f"Blot {blot.id}"
+                raise RuntimeError(f"{where}: {e}") from e
+            self.log_operation(
+                "source_asset_exported",
+                target_type="export",
+                target_id=blot.id,
+                asset_sha256=sha,
+                field="source_asset",
+                old_value=None,
+                new_value=dest,
+            )
+            written.append(dest)
+        return written
+
+    # ------------------------------------------------------------------
+    # Blot transparency (transparency.py): the PDF and the integrity report
+    # it cites, written together.
+    # ------------------------------------------------------------------
+
+    def _blot_transparency_problem(self) -> str | None:
+        """Why there is nothing to export, or None."""
+        if not self.current_project:
+            return "Create or open a project first."
+        if not self.current_project.panel.blots:
+            return "This project has no blots, so there is nothing to export."
+        if not _render_rows(self.current_project):
+            return ("No blot or channel is included in the final figure, "
+                    "so there is nothing to export.")
+        return None
+
+    def _blot_transparency_paths(self, folder) -> dict[str, Path]:
+        base = self.current_project.project.name.strip() or self.current_project.project.id
+        safe_base = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in base)
+        folder = Path(folder)
+        return {
+            "pdf": folder / f"{safe_base}_blot_transparency.pdf",
+            "json": folder / f"{safe_base}_blot_transparency_report.json",
+            "html": folder / f"{safe_base}_blot_transparency_report.html",
+        }
+
+    def export_blot_transparency(self):
+        if self._refuse_if_read_only("export from it"):
+            return
+        self._flush_gesture()   # export the committed state, after its log entry
+        problem = self._blot_transparency_problem()
+        if problem is not None:
+            QMessageBox.information(self, "Blot transparency", problem)
+            return
+
+        dialog = BlotTransparencyDialog(self, self.current_project.panel.figure_reference or "")
+        if dialog.exec() != QDialog.Accepted:
+            return
+        figure_reference, folder, include_sources = dialog.values()
+        if not folder or not Path(folder).is_dir():
+            QMessageBox.information(self, "Blot transparency", f"Not a folder:\n{folder}")
+            return
+
+        # One confirmation for every file this export would replace.
+        targets = list(self._blot_transparency_paths(folder).values())
+        if include_sources:
+            try:
+                targets += [Path(self._source_export_dest(folder, b, ch))
+                            for b, ch in _render_rows(self.current_project)]
+            except OSError as e:          # a stored source missing from the workspace
+                QMessageBox.critical(self, "Blot transparency", str(e))
+                return
+        existing = [p for p in targets if p.exists()]
+        if existing:
+            answer = QMessageBox.question(
+                self, "Replace files?",
+                "These files already exist in the folder and will be replaced:\n\n"
+                + "\n".join(p.name for p in existing) + "\n\nReplace them?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+
+        self._run_blot_transparency_export(figure_reference, folder, include_sources)
+
+    def _run_blot_transparency_export(self, figure_reference: str, folder,
+                                      include_sources: bool) -> dict | None:
+        """Figure reference (logged if changed), then the integrity report
+        (JSON + HTML), then the PDF citing the JSON's SHA-256, then the
+        source files if asked: each file logged with its hash
+        (export_generated / source_asset_exported), then a save. Returns
+        {"pdf", "json", "html", "sources", "pdf_sha256", "json_sha256",
+        "pages"}, or None after saying why it stopped."""
+        project = self.current_project
+        pid = project.project.id
+        paths = self._blot_transparency_paths(folder)
+        step = "figure reference"
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            self.set_figure_reference(figure_reference)
+
+            step = "integrity report"
+            project_json_path = self._save_project()
+            report = build_integrity_report(project, self.workspace, project_json_path=project_json_path)
+            write_integrity_json(report, paths["json"])
+            write_integrity_html(report, paths["html"])
+            json_sha = self._log_export(str(paths["json"]), fmt="integrity_report_json",
+                                        field="blot_transparency_report", target_id=pid)
+            self._log_export(str(paths["html"]), fmt="integrity_report_html",
+                             field="blot_transparency_report", target_id=pid)
+
+            step = "PDF"
+            pages = write_blot_transparency_pdf(
+                paths["pdf"], project=project, workspace=self.workspace, report=report,
+                report_json_name=paths["json"].name, report_json_sha256=json_sha,
+                exported_utc=datetime.now(UTC).replace(microsecond=0).isoformat(),
+            )
+            pdf_sha = self._log_export(str(paths["pdf"]), fmt="blot_transparency_pdf",
+                                       field="blot_transparency_pdf", target_id=pid)
+
+            sources = []
+            if include_sources:
+                step = "source files"
+                sources = self._export_source_rows(folder, _render_rows(project))
+        except Exception as e:
+            self._save_project()        # keep what was written and logged
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(
+                self, "Blot transparency export error",
+                f"The export stopped at the {step}:\n{e}\n\n"
+                "Files already written are recorded in the project's log.")
+            return None
+        self._save_project()
+        QApplication.restoreOverrideCursor()
+
+        listed = "\n".join(str(p) for p in (paths["pdf"], paths["json"], paths["html"]))
+        if sources:
+            listed += f"\n{len(sources)} source file(s)"
+        QMessageBox.information(
+            self, "Blot transparency exported",
+            f"Saved:\n{listed}\n\nPDF: {pages} pages, SHA-256 {pdf_sha[:12]}…")
+        return {"pdf": paths["pdf"], "json": paths["json"], "html": paths["html"],
+                "sources": sources, "pdf_sha256": pdf_sha, "json_sha256": json_sha,
+                "pages": pages}
 
     def _draw_legend_zone_markers(self, scene, blot, lz, image_x: float, image_w: float, y_img: float, ey: float) -> int:
         """Draws MW marker ticks/labels for the legend-zone export, reusing the same

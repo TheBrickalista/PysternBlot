@@ -90,12 +90,29 @@ def _saturation_message(sat: dict[str, Any] | None) -> tuple[str, str]:
     solid = sat["solid_saturated_count"]
 
     if saturated == 0:
-        return "clean", "None."
+        return "clean", _no_saturation_text(sat)
 
     if solid < SATURATION_SOLID_PIXEL_THRESHOLD:
         return "dust", f"{saturated} isolated pixel(s) (no solid regions)."
 
     return "warning", f"{saturated} saturated pixel(s), {solid} in solid regions."
+
+
+def _format_count(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    return f"{int(value):,}" if float(value).is_integer() else f"{value:,}"
+
+
+def _no_saturation_text(sat: dict[str, Any]) -> str:
+    """No saturated pixel, said so with the evidence: "none (max 11,429 of
+    65,535)", never a bare "None." that reads as missing data."""
+    max_value, full_scale = sat.get("max_value"), sat.get("full_scale")
+    if max_value is None:
+        return "none"
+    if full_scale is None:
+        return f"none (max {_format_count(max_value)})"
+    return f"none (max {_format_count(max_value)} of {_format_count(full_scale)})"
 
 
 def _saturation_crop_message(sat: dict[str, Any] | None) -> tuple[str, str]:
@@ -397,6 +414,7 @@ def _channel_record(workspace: Workspace, project: Project, blot, ch) -> dict[st
 def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]:
     display = blot.display
     crop = blot.crop
+    native_w, native_h = native_crop_size(project, blot)
 
     gamma_warning = _gamma_warning(display.levels_gamma)
 
@@ -436,6 +454,9 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
         "physical_scale": blot_scale_record(project, blot),
         "operations": {
             "crop": _crop_dict(crop),
+            # The region actually cut: the shared template in this blot's
+            # native pixels (as channel records' native_crop_px).
+            "native_crop_px": {"w": round(native_w), "h": round(native_h)},
             "rotation_deg": display.rotation_deg,
             "flip_horizontal": display.flip_horizontal,
             "flip_vertical": display.flip_vertical,

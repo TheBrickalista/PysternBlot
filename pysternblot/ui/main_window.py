@@ -482,6 +482,14 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.export_detailed_integrity_btn.clicked.connect(self.export_detailed_integrity_report)
         final_top.addWidget(self.export_detailed_integrity_btn)
 
+        self.export_transparency_btn = QPushButton("Export Blot Transparency…")
+        self.export_transparency_btn.setToolTip(
+            "A PDF with the full, uncropped membrane of every blot and channel in the figure, "
+            "with molecular-weight markers (Journal of Cell Science \u201cBlot transparency\u201d), "
+            "and the integrity report it cites")
+        self.export_transparency_btn.clicked.connect(self.export_blot_transparency)
+        final_top.addWidget(self.export_transparency_btn)
+
         final_top.addStretch(1)
 
         final_l.addLayout(final_top)

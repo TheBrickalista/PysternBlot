@@ -288,6 +288,7 @@ class TestReportRendering:
         assert "Not assessed (imported by an earlier version)" in html
         # The word "none" must never stand in for an unassessed asset.
         assert "Whole image: None." not in html
+        assert "Whole image: none" not in html
 
     def test_crop_region_independent_of_whole_image(self, tmp_path):
         """A solid saturated region entirely outside the crop must report a

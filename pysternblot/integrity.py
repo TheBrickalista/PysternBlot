@@ -22,15 +22,21 @@ from .image_utils import (
     get_source_bits,
     load_image_as_uint16,
     load_tiff_source,
-    crop_uint16,
     compute_saturation_stats,
+    source_crop_window,
 )
 from .jsonsafe import dumps_strict
 from .logchain import verify_log_chain
 from .migrations import unrecognized_canvas
 from .physical_scale import blot_scale_record, native_crop_size, scale_warnings
 from .models import Project, SaturationStats
-from .storage import Workspace, sha256_file
+from .storage import (
+    CropRenderArgs,
+    Workspace,
+    crop_render_args,
+    levels_clipping_counts,
+    sha256_file,
+)
 
 
 REPORT_SCHEMA = "pysternblot.integrity_report.v4"
@@ -109,16 +115,21 @@ def _asset_info(
     workspace: Workspace,
     project: Project,
     sha256: str,
+    crop_args: CropRenderArgs | None = None,
     crop_rect: tuple[float, float, float, float] | None = None,
 ) -> dict[str, Any]:
     """
-    crop_rect, if given, is (x, y, w, h) in source-image pixel space — the
-    effective crop for the blot this asset belongs to (panel.crop_template,
-    converted to the blot's native pixels, supplies w/h; blot.crop supplies
-    x/y). When present, crop-region
-    saturation is additionally computed at report time from the current
-    crop, since only whole-image saturation is a fixed fact recorded at
-    import — crop-region saturation changes as the user re-crops.
+    crop_args, if given, are the renderer's arguments for the crop this
+    asset is shown in (storage.crop_render_args): x/y/w/h in the rotated,
+    flipped display frame, with that rotation and those flips. Crop-region
+    saturation is then computed at report time on the SOURCE pixels under
+    the displayed crop (image_utils.source_crop_window: the renderer's
+    inverse transform, nearest neighbour, out-of-source fill excluded),
+    since only whole-image saturation is a fixed fact recorded at import —
+    crop-region saturation changes as the user re-crops, rotates or flips.
+
+    crop_rect, (x, y, w, h) in source pixels, is the older form: an
+    unrotated, unflipped window. Ignored when crop_args is given.
     """
     path = workspace.asset_original_file(sha256)
     asset = project.assets.get(sha256)
@@ -174,8 +185,13 @@ def _asset_info(
     )
 
     saturation_crop_region = None
-    if crop_rect is not None and bit_depth is not None:
-        x, y, w, h = crop_rect
+    if crop_args is not None:
+        geometry = crop_args.geometry
+    elif crop_rect is not None:
+        geometry = (0.0, False, False, *(int(round(v)) for v in crop_rect))
+    else:
+        geometry = None
+    if geometry is not None and bit_depth is not None:
         if bit_depth == 32:
             # Float source: the bridged (display-only) uint16 array has a
             # pixel at 65535 by construction and must never be tested for
@@ -183,18 +199,18 @@ def _asset_info(
             # the result is always not-assessable, same as the whole-image
             # record — this is a property of the source, not of the crop.
             arr, _source_dtype = load_tiff_source(path)
-            cropped = crop_uint16(arr, int(round(x)), int(round(y)), int(round(w)), int(round(h)))
-            finite = cropped[np.isfinite(cropped)]
+            values, valid = source_crop_window(arr, *geometry)
+            finite = values[valid & np.isfinite(values)]
             crop_max = float(finite.max()) if finite.size else 0.0
             saturation_crop_region = SaturationStats(
                 max_value=crop_max,
-                total_pixels=int(cropped.size),
+                total_pixels=int(np.count_nonzero(valid)),
                 assessable=False,
             )
         else:
             arr = load_image_as_uint16(path)
-            cropped = crop_uint16(arr, int(round(x)), int(round(y)), int(round(w)), int(round(h)))
-            saturation_crop_region = compute_saturation_stats(cropped, bit_depth)
+            values, valid = source_crop_window(arr, *geometry)
+            saturation_crop_region = compute_saturation_stats(values, bit_depth, valid=valid)
 
     return {
         "sha256": sha256,
@@ -276,6 +292,76 @@ def _channel_display_fields(display) -> dict[str, Any]:
     }
 
 
+def _pct(fraction: float) -> str:
+    if 0.0 < fraction < 0.001:
+        return "< 0.1 %"
+    return f"{fraction * 100:.1f} %"
+
+
+def levels_clipping_warns(clipping: dict[str, Any] | None) -> bool:
+    """The warning rule: solid displayed clipping on either side, with the
+    same 3x3 erosion and the same threshold as source saturation."""
+    if not clipping:
+        return False
+    return (
+        clipping["white_solid_count"] >= SATURATION_SOLID_PIXEL_THRESHOLD
+        or clipping["black_solid_count"] >= SATURATION_SOLID_PIXEL_THRESHOLD
+    )
+
+
+def levels_clipping_source_sentence(clipping: dict[str, Any]) -> str | None:
+    """How many of the clipped displayed pixels were at full scale or at 0
+    in the source, as a sentence; None for a float source or when nothing is
+    clipped. Shared by the report warning and the live readout's tooltip."""
+    full, zero = clipping["source_at_full_scale_count"], clipping["source_at_zero_count"]
+    clipped = clipping["white_count"] + clipping["black_count"]
+    if full is None or not clipped:
+        return None
+    subject = "Of this pixel" if clipped == 1 else "Of these pixels"
+    verb = "was" if full == 1 else "were"
+    return f"{subject}, {full:,} {verb} already at full scale and {zero:,} at zero in the source."
+
+
+def levels_clipping_warning(clipping: dict[str, Any]) -> str | None:
+    """The report sentence for a levels-clipping record, or None. States
+    what the display shows (and what the source held there); never says why."""
+    if not levels_clipping_warns(clipping):
+        return None
+    sides = []
+    for side in ("white", "black"):
+        n = clipping[f"{side}_count"]
+        if not n:
+            continue
+        solid = (", including solid regions"
+                 if clipping[f"{side}_solid_count"] >= SATURATION_SOLID_PIXEL_THRESHOLD else "")
+        sides.append((side, n, clipping[f"{side}_fraction"], solid))
+    (s1, n1, f1, solid1), rest = sides[0], sides[1:]
+    text = f"{_pct(f1)} of the displayed crop ({n1:,} px) is pure {s1}{solid1}"
+    for s2, n2, f2, solid2 in rest:
+        text += f", and {_pct(f2)} ({n2:,} px) is pure {s2}{solid2}"
+    text += "."
+    source = levels_clipping_source_sentence(clipping)
+    if source is None:
+        text += " Source values are not assessable (float source)."
+    else:
+        text += f" {source}"
+    return (text + " Some journals, such as Journal of Cell Science, do not accept "
+            "high-contrast blot images.")
+
+
+def _levels_clipping_record(workspace: Workspace, args: CropRenderArgs) -> dict[str, Any] | None:
+    """Levels clipping of the crop as the figure shows it (the preview
+    renderer's own output for these arguments), with the warning. None if
+    the asset is not in the workspace (nothing to measure)."""
+    try:
+        path = workspace.asset_original_file(args.sha256)
+    except FileNotFoundError:
+        return None
+    record = levels_clipping_counts(load_image_as_uint16(path), get_bit_depth(path), args)
+    record["warning"] = levels_clipping_warning(record)
+    return record
+
+
 def _channel_record(workspace: Workspace, project: Project, blot, ch) -> dict[str, Any]:
     """
     One NIR channel, as rendered: its own asset, its EFFECTIVE crop (its own,
@@ -286,6 +372,7 @@ def _channel_record(workspace: Workspace, project: Project, blot, ch) -> dict[st
     """
     eff = blot.get_channel_crop(ch.channel_index)
     native_w, native_h = native_crop_size(project, blot)
+    args = crop_render_args(blot, project.panel, project=project, channel=ch)
     return {
         "channel_index": ch.channel_index,
         "wavelength_nm": ch.wavelength_nm,
@@ -302,17 +389,14 @@ def _channel_record(workspace: Workspace, project: Project, blot, ch) -> dict[st
         "crop": _crop_dict(eff),
         "native_crop_px": {"w": round(native_w), "h": round(native_h)},
         **_channel_display_fields(ch.display),
-        "source_image": _asset_info(
-            workspace, project, ch.asset_sha256,
-            crop_rect=(eff.x, eff.y, native_w, native_h),
-        ),
+        "levels_clipping": _levels_clipping_record(workspace, args),
+        "source_image": _asset_info(workspace, project, ch.asset_sha256, crop_args=args),
     }
 
 
 def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]:
     display = blot.display
     crop = blot.crop
-    native_w, native_h = native_crop_size(project, blot)
 
     gamma_warning = _gamma_warning(display.levels_gamma)
 
@@ -334,6 +418,10 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
             gamma_warning = f"{gamma_warning} {nir_msg}" if gamma_warning else nir_msg
 
     is_nir = getattr(blot, "is_nir", lambda: False)()
+    # The ECL render path (blot's own asset, display and crop). For an NIR
+    # blot this describes blot.display, which the figure does not render:
+    # its levels clipping is null, the channel records carry the real ones.
+    blot_args = crop_render_args(blot, project.panel, -1, project=project)
     record = {
         "blot_id": blot.id,
         "modality": blot.modality,
@@ -344,10 +432,7 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
             "font_size_pt": blot.protein_label.font_size_pt,
         },
         "gamma_warning": gamma_warning,
-        "source_image": _asset_info(
-            workspace, project, blot.asset_sha256,
-            crop_rect=(crop.x, crop.y, native_w, native_h),
-        ),
+        "source_image": _asset_info(workspace, project, blot.asset_sha256, crop_args=blot_args),
         "physical_scale": blot_scale_record(project, blot),
         "operations": {
             "crop": _crop_dict(crop),
@@ -361,6 +446,7 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
             },
             "invert": display.invert,
             "auto_contrast": display.auto_contrast,
+            "levels_clipping": None if is_nir else _levels_clipping_record(workspace, blot_args),
         },
         "overlay": {
             "present": blot.overlay_asset_sha256 is not None,
@@ -798,6 +884,34 @@ def _gamma_cell(gamma_warning_val: str) -> str:
     return "<td></td>"
 
 
+def _levels_clipping_line(clipping: dict[str, Any]) -> str:
+    """One factual line: displayed white/black clipping, solid counts, and
+    the source values under the clipped pixels (when assessable)."""
+    def side(name: str) -> str:
+        return (f"{name} {clipping[f'{name}_count']:,} px ({_pct(clipping[f'{name}_fraction'])}), "
+                f"{clipping[f'{name}_solid_count']:,} solid")
+    line = f"Levels clipping: {side('white')}; {side('black')}"
+    if clipping.get("source_at_full_scale_count") is not None:
+        line += (f"; source at full scale {clipping['source_at_full_scale_count']:,}, "
+                 f"at zero {clipping['source_at_zero_count']:,}")
+    return line
+
+
+def _levels_cell(levels: dict[str, Any], clipping: dict[str, Any] | None = None) -> str:
+    """Levels <td>: black–white and gamma, then, when given, the levels
+    clipping of the displayed crop and its warning; amber when the clipping
+    rule fires. Without clipping, the cell is exactly the pre-1.5 cell."""
+    text = f'{_esc(levels["black"])}–{_esc(levels["white"])}, γ={_esc(levels["gamma"])}'
+    if not isinstance(clipping, dict):
+        return f"<td>{text}</td>"
+    lines = [_levels_clipping_line(clipping)]
+    if clipping.get("warning"):
+        lines.append(f"⚠ {clipping['warning']}")
+    text += "".join(f"<br>{_esc(line)}" for line in lines)
+    style = f' style="{_AMBER}"' if levels_clipping_warns(clipping) else ""
+    return f"<td{style}>{text}</td>"
+
+
 def _saturation_cell(src: dict[str, Any]) -> str:
     """Whole-image and crop-region saturation <td> for one source image."""
     sat_severity, sat_message = _saturation_message(src.get("saturation"))
@@ -951,7 +1065,7 @@ def _channel_row(blot_id: str, ch: dict[str, Any]) -> str:
           <td>— (blot)</td>
           <td>{crop_text}</td>
           <td>{e(ch["rotation_deg"])}{e(_flip_suffix(ch))}</td>
-          <td>{e(levels["black"])}–{e(levels["white"])}, γ={e(levels["gamma"])}</td>
+          {_levels_cell(levels, ch.get("levels_clipping"))}
           <td>—</td>
         </tr>
         """
@@ -1018,7 +1132,7 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
           {scale_cell}
           <td>x={_esc(ops["crop"]["x"])}, y={_esc(ops["crop"]["y"])}, {_esc(crop_size)}</td>
           <td>{_esc(ops["rotation_deg"])}{_esc(_flip_suffix(ops))}</td>
-          <td>{_esc(ops["levels"]["black"])}–{_esc(ops["levels"]["white"])}, γ={_esc(ops["levels"]["gamma"])}</td>
+          {_levels_cell(ops["levels"], ops.get("levels_clipping"))}
           <td>{_esc(overlay["present"])}</td>
         </tr>
         """)

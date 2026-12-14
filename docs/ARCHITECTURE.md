@@ -296,6 +296,31 @@ channel asset's `_asset_info()`, with crop-region saturation computed on that
 channel's effective crop. The HTML report shows one sub-row per channel under
 its blot.
 
+Crop geometry has one source: `storage.crop_render_args()` returns the
+renderer's arguments (`CropRenderArgs`: asset, levels, rotation, flips and
+the crop window in the rotated, flipped frame) for a blot or a channel; the
+preview cache, the report and the live readout all use it. Crop-region
+saturation reads the **source** pixels under the displayed crop through
+`image_utils.source_crop_window()`: the inverse of the renderer's own affine
+matrix (`_rotation_window()`, shared with `levels_rotate_flip_crop_uint16`),
+nearest neighbour, with a validity mask for Pillow's out-of-source fill, which
+is not counted.
+
+Each ECL blot's `operations` and each channel record carry `levels_clipping`
+(`null` at NIR blot level, whose `blot.display` the figure does not render):
+`compute_levels_clipping()` on the rendered crop, in display terms, with the
+fill excluded. It gives white and black counts, fractions and solid counts
+(the same 3×3 erosion as saturation), `source_at_full_scale_count` and
+`source_at_zero_count` over the clipped pixels (`null` for float sources),
+`out_of_source_count`, and `warning`. The rule (`levels_clipping_warns()`) is a
+solid count reaching `SATURATION_SOLID_PIXEL_THRESHOLD` on either side. The
+wording (`levels_clipping_warning()`) states what the display shows and what
+the source held there, never a cause. The HTML report shows it in the
+Levels cell (`_levels_cell()`), amber when the rule fires; the Saturation
+cell keeps source saturation only. The main window shows the same counts next to the levels
+controls (`levels_clipping_readout()`), measured from the preview render
+through `ensure_blot_crop_preview(on_render=...)`; it is display-only.
+
 A detailed variant embeds the full chronological operation log. The schema is
 `pysternblot.integrity_report.v4` (`…detailed_integrity_report.v4`).
 

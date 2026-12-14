@@ -85,10 +85,127 @@ class ImportArchiveResult:
     archive_format_version: int = 0
 
 from .image_utils import (
+    compute_levels_clipping,
     load_image_as_uint16,
     levels_rotate_flip_crop_uint16,
     save_uint16_tiff,
+    source_crop_window,
 )
+
+
+@dataclass(frozen=True)
+class CropRenderArgs:
+    """Everything the crop renderer uses for one blot (ECL) or NIR channel:
+    the asset, levels, rotation, flips and the crop window. The single
+    source of these values for the preview cache, the integrity report and
+    the UI clipping readout, so all three describe the same pixels."""
+    sha256: str
+    black: int
+    white: int
+    gamma: float
+    invert: bool
+    rotation_deg: float
+    flip_h: bool
+    flip_v: bool
+    x: int
+    y: int
+    w: int
+    h: int
+    cache_name: str
+
+    @property
+    def geometry(self) -> tuple:
+        return (self.rotation_deg, self.flip_h, self.flip_v, self.x, self.y, self.w, self.h)
+
+    def render(self, img):
+        """levels_rotate_flip_crop_uint16 with these arguments."""
+        return levels_rotate_flip_crop_uint16(
+            img, self.black, self.white, self.gamma, self.invert, *self.geometry,
+        )
+
+
+def crop_render_args(
+    blot, panel, channel_index: int = -1, *, project=None, channel=None,
+) -> CropRenderArgs:
+    """
+    The renderer's arguments for a blot (channel_index -1: ECL path, blot's
+    own asset, display and crop) or for one NIR channel (its own asset and
+    display, its effective crop: own, or blot.crop as fallback).
+
+    Crop position comes from the crop's x/y; size from panel.crop_template,
+    converted to this blot's native pixels (template x f, see
+    physical_scale) when `project` is given.
+
+    channel: the BlotChannel itself, when the caller already holds it (the
+    report's per-channel records), so a project whose channels share a
+    channel_index (written before such imports were refused) still
+    describes each channel's own asset and display. Default: looked up by
+    channel_index, as the preview cache does.
+    """
+    if channel is not None:
+        channel_index = channel.channel_index
+    # blot.id (and, defensively, the channel index) can arrive from an
+    # imported project.json rather than the internal id generator, so
+    # they are sanitised before being interpolated into a filesystem
+    # path — see _safe_cache_component.
+    safe_blot_id = _safe_cache_component(str(blot.id))
+
+    if channel_index >= 0:
+        ch = channel if channel is not None else next(
+            (c for c in blot.channels if c.channel_index == channel_index), None)
+        if ch is None:
+            raise IndexError(
+                f"No channel with channel_index={channel_index} in blot {blot.id!r}"
+            )
+        sha256 = ch.asset_sha256
+        display = ch.display
+        safe_channel = _safe_cache_component(str(channel_index))
+        cache_name = f"preview_crop_{safe_blot_id}_ch{safe_channel}.tif"
+        c = blot.get_channel_crop(channel_index)
+    else:
+        sha256 = blot.asset_sha256
+        display = getattr(blot, "display", None)
+        cache_name = f"preview_crop_{safe_blot_id}.tif"
+        c = blot.crop
+
+    # w/h come from the shared crop template (in this blot's native
+    # pixels), not the per-blot crop
+    if project is not None:
+        native_w, native_h = native_crop_size(project, blot)
+    else:
+        native_w, native_h = float(panel.crop_template.w), float(panel.crop_template.h)
+
+    return CropRenderArgs(
+        sha256=sha256,
+        black=int(getattr(display, "levels_black", 0)),
+        white=int(getattr(display, "levels_white", 65535)),
+        gamma=float(getattr(display, "levels_gamma", 1.0)),
+        invert=bool(getattr(display, "invert", False)),
+        rotation_deg=float(getattr(display, "rotation_deg", 0.0) or 0.0),
+        flip_h=bool(getattr(display, "flip_horizontal", False)),
+        flip_v=bool(getattr(display, "flip_vertical", False)),
+        x=int(round(float(c.x))),
+        y=int(round(float(c.y))),
+        w=int(round(native_w)),
+        h=int(round(native_h)),
+        cache_name=cache_name,
+    )
+
+
+def levels_clipping_counts(img, bit_depth: int, args: CropRenderArgs, rendered=None) -> dict:
+    """
+    compute_levels_clipping for the crop `args` renders from `img` (the
+    source as load_image_as_uint16 returns it). `rendered` may be passed
+    when the caller has already rendered it (the preview path), so nothing
+    is rendered twice. bit_depth 32 (float source): the display is a bridged
+    image, so the source-value counts are None.
+    """
+    if rendered is None:
+        rendered = args.render(img)
+    source_values, valid = source_crop_window(img, *args.geometry)
+    full_scale = None if bit_depth == 32 else (255 if bit_depth == 8 else 65535)
+    return compute_levels_clipping(rendered, valid, source_values, full_scale)
+
 
 def parse_typhoon_tag270(tag_text: str) -> dict:
     """
@@ -1167,7 +1284,8 @@ class Workspace:
             raise FileNotFoundError(f"No original.* found in {d}")
         return matches[0]
 
-    def ensure_blot_crop_preview(self, blot, panel, channel_index: int = -1, *, project=None) -> Path:
+    def ensure_blot_crop_preview(self, blot, panel, channel_index: int = -1, *, project=None,
+                                 on_render=None) -> Path:
         """
         Generate/update a 16-bit crop preview TIFF from blot settings.
 
@@ -1176,76 +1294,42 @@ class Workspace:
         channel_index >= 0: NIR path — uses blot.channels[channel_index].asset_sha256 and .display.
             Cache: assets/<channel.asset_sha256>/preview_crop_<blot.id>_ch<channel_index>.tif
 
-        Crop position comes from blot.crop.x/y; size from panel.crop_template,
-        converted to this blot's native pixels (template x f, see
-        physical_scale) when `project` is given. The cached TIFF is always in
+        The renderer's arguments come from crop_render_args (position from
+        the crop's x/y, size from panel.crop_template in this blot's native
+        pixels when `project` is given). The cached TIFF is always in
         native pixels: source data is never resampled.
         Levels → rotation → flip → crop, all in 16-bit. The work is done by
         levels_rotate_flip_crop_uint16, which processes only the crop window
         and is bit-identical to running that sequence on the full image.
+
+        on_render, if given, is called as on_render(args, img, cropped) after
+        the preview is saved: the CropRenderArgs, the loaded original and the
+        rendered crop, so a caller can measure the render (e.g. the levels
+        readout, via levels_clipping_counts) without loading or rendering
+        twice.
         """
+        path, img, args, cropped = self._render_crop_preview(
+            blot, panel, channel_index, project=project,
+        )
+        if on_render is not None:
+            on_render(args, img, cropped)
+        return path
+
+    def _render_crop_preview(self, blot, panel, channel_index: int, *, project=None):
         self.ensure()
-
-        # blot.id (and, defensively, the channel index) can arrive from an
-        # imported project.json rather than the internal id generator, so
-        # they are sanitised before being interpolated into a filesystem
-        # path — see _safe_cache_component.
-        safe_blot_id = _safe_cache_component(str(blot.id))
-
-        if channel_index >= 0:
-            ch = next((c for c in blot.channels if c.channel_index == channel_index), None)
-            if ch is None:
-                raise IndexError(
-                    f"No channel with channel_index={channel_index} in blot {blot.id!r}"
-                )
-            sha256 = ch.asset_sha256
-            display = ch.display
-            safe_channel = _safe_cache_component(str(channel_index))
-            cache_name = f"preview_crop_{safe_blot_id}_ch{safe_channel}.tif"
-        else:
-            sha256 = blot.asset_sha256
-            display = getattr(blot, "display", None)
-            cache_name = f"preview_crop_{safe_blot_id}.tif"
-
-        original_path = self.asset_original_file(sha256)
+        args = crop_render_args(blot, panel, channel_index, project=project)
+        original_path = self.asset_original_file(args.sha256)
         img = load_image_as_uint16(original_path)
-
-        black = int(getattr(display, "levels_black", 0))
-        white = int(getattr(display, "levels_white", 65535))
-        gamma = float(getattr(display, "levels_gamma", 1.0))
-        invert = bool(getattr(display, "invert", False))
-
-        rotation_deg = float(getattr(display, "rotation_deg", 0.0) or 0.0)
-        flip_h = bool(getattr(display, "flip_horizontal", False))
-        flip_v = bool(getattr(display, "flip_vertical", False))
-
-        # w/h come from the shared crop template (in this blot's native
-        # pixels), not the per-blot crop
-        if project is not None:
-            native_w, native_h = native_crop_size(project, blot)
-        else:
-            native_w, native_h = float(panel.crop_template.w), float(panel.crop_template.h)
-        w = int(round(native_w))
-        h = int(round(native_h))
-
-        if channel_index >= 0:
-            c = blot.get_channel_crop(channel_index)
-        else:
-            c = blot.crop
-        x = int(round(float(c.x)))
-        y = int(round(float(c.y)))
 
         # Levels -> rotate -> flip -> crop, processing only the pixels the
         # crop window needs; identical to the full-image sequence.
-        cropped = levels_rotate_flip_crop_uint16(
-            img, black, white, gamma, invert, rotation_deg, flip_h, flip_v, x, y, w, h,
-        )
+        cropped = args.render(img)
 
-        out_path = self.assets_dir / sha256 / cache_name
+        out_path = self.assets_dir / args.sha256 / args.cache_name
         save_uint16_tiff(cropped, out_path)
 
-        return out_path
-    
+        return out_path, img, args, cropped
+
     def marker_sets_file(self) -> Path:
         self.ensure()
         return self.presets_dir / "protein_ladders.json"

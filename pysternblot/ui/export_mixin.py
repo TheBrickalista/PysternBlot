@@ -1725,10 +1725,11 @@ class _ExportMixin:
             write_integrity_json(report, json_path)
             write_integrity_html(report, html_path)
 
+            pid = self.current_project.project.id
             self.log_operation(
                 "integrity_report_generated",
                 target_type="export",
-                target_id=self.current_project.project.id,
+                target_id=pid,
                 field="integrity_report",
                 old_value=None,
                 new_value={
@@ -1736,6 +1737,11 @@ class _ExportMixin:
                     "html": str(html_path),
                 },
             )
+            # Each file with its hash, so the next report can verify it.
+            self._log_export(str(json_path), fmt="integrity_report_json",
+                             field="integrity_report", target_id=pid)
+            self._log_export(str(html_path), fmt="integrity_report_html",
+                             field="integrity_report", target_id=pid)
             self._save_project()
 
             QMessageBox.information(
@@ -1745,6 +1751,7 @@ class _ExportMixin:
             )
 
         except Exception as e:
+            self._save_project()        # keep what was written and logged
             QMessageBox.critical(self, "Integrity report error", str(e))
 
     def export_detailed_integrity_report(self):
@@ -1795,6 +1802,15 @@ class _ExportMixin:
             write_integrity_json(report, json_path)
             write_integrity_html(report, html_path)
 
+            # Each file with its hash (after writing it, so the detailed
+            # report itself names only its generation event above).
+            pid = self.current_project.project.id
+            self._log_export(str(json_path), fmt="integrity_report_json",
+                             field="detailed_integrity_report", target_id=pid)
+            self._log_export(str(html_path), fmt="integrity_report_html",
+                             field="detailed_integrity_report", target_id=pid)
+            self._save_project()
+
             QMessageBox.information(
                 self,
                 "Detailed integrity report exported",
@@ -1802,4 +1818,5 @@ class _ExportMixin:
             )
 
         except Exception as e:
+            self._save_project()        # keep what was written and logged
             QMessageBox.critical(self, "Detailed integrity report error", str(e))

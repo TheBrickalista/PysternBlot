@@ -82,6 +82,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   same meaning and value; v4 only adds fields.
 
 ### Fixed
+- **Integrity reports exported from the Figure tab are recorded with their
+  SHA-256.** **Export Integrity Report** and **Export Detailed Report** now
+  record each JSON and HTML file they write in the project's log with its
+  SHA-256, as every other export does, then save the project. The next
+  integrity report lists these files and shows whether each is still as
+  written or has been changed since. Reports exported by earlier versions
+  were recorded without a hash; they still do not appear among the exports.
 - **Crop-region saturation follows rotation and flips.** The integrity
   report computed crop-region saturation on the unrotated, unflipped source
   rectangle at the crop's position, so for a rotated or flipped blot or NIR

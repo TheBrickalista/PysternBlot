@@ -16,6 +16,9 @@ jobs:
     timeout-minutes: 15
     env:
       QT_QPA_PLATFORM: offscreen
+      # The EPS rendering tests (tests/test_eps_export.py) fail instead of
+      # skipping if Ghostscript is missing.
+      PYSTERNBLOT_REQUIRE_GS: "1"
 
     steps:
       - name: Checkout code
@@ -31,7 +34,7 @@ jobs:
       - name: Install Qt system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libfreetype6 libx11-xcb1 libxcb-cursor0
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libfreetype6 libx11-xcb1 libxcb-cursor0 ghostscript
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -64,6 +67,9 @@ jobs:
     timeout-minutes: 15
     env:
       QT_QPA_PLATFORM: offscreen
+      # The EPS rendering tests (tests/test_eps_export.py) fail instead of
+      # skipping if Ghostscript is missing.
+      PYSTERNBLOT_REQUIRE_GS: "1"
 
     steps:
       - name: Checkout code
@@ -79,7 +85,7 @@ jobs:
       - name: Install Qt system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libfreetype6 libx11-xcb1 libxcb-cursor0
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libfreetype6 libx11-xcb1 libxcb-cursor0 ghostscript
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0

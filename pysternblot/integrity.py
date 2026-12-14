@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import functools
 import html
 import json
+import numbers
 import platform
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,19 +17,30 @@ from PIL import Image, UnidentifiedImageError
 
 from . import __version__
 from .image_utils import (
+    detect_lossy_jpeg,
     get_bit_depth,
     get_source_bits,
     load_image_as_uint16,
     load_tiff_source,
-    crop_uint16,
     compute_saturation_stats,
+    source_crop_window,
 )
 from .jsonsafe import dumps_strict
 from .logchain import verify_log_chain
 from .migrations import unrecognized_canvas
 from .physical_scale import blot_scale_record, native_crop_size, scale_warnings
 from .models import Project, SaturationStats
-from .storage import Workspace, sha256_file
+from .storage import (
+    CropRenderArgs,
+    Workspace,
+    crop_render_args,
+    levels_clipping_counts,
+    sha256_file,
+)
+
+
+REPORT_SCHEMA = "pysternblot.integrity_report.v4"
+DETAILED_REPORT_SCHEMA = "pysternblot.detailed_integrity_report.v4"
 
 
 def _utc_now() -> str:
@@ -77,12 +90,29 @@ def _saturation_message(sat: dict[str, Any] | None) -> tuple[str, str]:
     solid = sat["solid_saturated_count"]
 
     if saturated == 0:
-        return "clean", "None."
+        return "clean", _no_saturation_text(sat)
 
     if solid < SATURATION_SOLID_PIXEL_THRESHOLD:
         return "dust", f"{saturated} isolated pixel(s) (no solid regions)."
 
     return "warning", f"{saturated} saturated pixel(s), {solid} in solid regions."
+
+
+def _format_count(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    return f"{int(value):,}" if float(value).is_integer() else f"{value:,}"
+
+
+def _no_saturation_text(sat: dict[str, Any]) -> str:
+    """No saturated pixel, said so with the evidence: "none (max 11,429 of
+    65,535)", never a bare "None." that reads as missing data."""
+    max_value, full_scale = sat.get("max_value"), sat.get("full_scale")
+    if max_value is None:
+        return "none"
+    if full_scale is None:
+        return f"none (max {_format_count(max_value)})"
+    return f"none (max {_format_count(max_value)} of {_format_count(full_scale)})"
 
 
 def _saturation_crop_message(sat: dict[str, Any] | None) -> tuple[str, str]:
@@ -102,16 +132,21 @@ def _asset_info(
     workspace: Workspace,
     project: Project,
     sha256: str,
+    crop_args: CropRenderArgs | None = None,
     crop_rect: tuple[float, float, float, float] | None = None,
 ) -> dict[str, Any]:
     """
-    crop_rect, if given, is (x, y, w, h) in source-image pixel space — the
-    effective crop for the blot this asset belongs to (panel.crop_template,
-    converted to the blot's native pixels, supplies w/h; blot.crop supplies
-    x/y). When present, crop-region
-    saturation is additionally computed at report time from the current
-    crop, since only whole-image saturation is a fixed fact recorded at
-    import — crop-region saturation changes as the user re-crops.
+    crop_args, if given, are the renderer's arguments for the crop this
+    asset is shown in (storage.crop_render_args): x/y/w/h in the rotated,
+    flipped display frame, with that rotation and those flips. Crop-region
+    saturation is then computed at report time on the SOURCE pixels under
+    the displayed crop (image_utils.source_crop_window: the renderer's
+    inverse transform, nearest neighbour, out-of-source fill excluded),
+    since only whole-image saturation is a fixed fact recorded at import —
+    crop-region saturation changes as the user re-crops, rotates or flips.
+
+    crop_rect, (x, y, w, h) in source pixels, is the older form: an
+    unrotated, unflipped window. Ignored when crop_args is given.
     """
     path = workspace.asset_original_file(sha256)
     asset = project.assets.get(sha256)
@@ -157,9 +192,23 @@ def _asset_info(
             f"{float_display_scale.get('source_min')})."
         )
 
+    # JPEG-coded stored originals: projects from before the import gate
+    # (1.0.0-1.0.2) and assets from a .pbarchive import never passed it.
+    lossy_jpeg = detect_lossy_jpeg(path)
+    lossy_jpeg_warning = (
+        f"The stored source image is JPEG-coded ({lossy_jpeg}): its intensities "
+        f"carry lossy compression artefacts, so it is unsuitable for quantification."
+        if lossy_jpeg else None
+    )
+
     saturation_crop_region = None
-    if crop_rect is not None and bit_depth is not None:
-        x, y, w, h = crop_rect
+    if crop_args is not None:
+        geometry = crop_args.geometry
+    elif crop_rect is not None:
+        geometry = (0.0, False, False, *(int(round(v)) for v in crop_rect))
+    else:
+        geometry = None
+    if geometry is not None and bit_depth is not None:
         if bit_depth == 32:
             # Float source: the bridged (display-only) uint16 array has a
             # pixel at 65535 by construction and must never be tested for
@@ -167,18 +216,18 @@ def _asset_info(
             # the result is always not-assessable, same as the whole-image
             # record — this is a property of the source, not of the crop.
             arr, _source_dtype = load_tiff_source(path)
-            cropped = crop_uint16(arr, int(round(x)), int(round(y)), int(round(w)), int(round(h)))
-            finite = cropped[np.isfinite(cropped)]
+            values, valid = source_crop_window(arr, *geometry)
+            finite = values[valid & np.isfinite(values)]
             crop_max = float(finite.max()) if finite.size else 0.0
             saturation_crop_region = SaturationStats(
                 max_value=crop_max,
-                total_pixels=int(cropped.size),
+                total_pixels=int(np.count_nonzero(valid)),
                 assessable=False,
             )
         else:
             arr = load_image_as_uint16(path)
-            cropped = crop_uint16(arr, int(round(x)), int(round(y)), int(round(w)), int(round(h)))
-            saturation_crop_region = compute_saturation_stats(cropped, bit_depth)
+            values, valid = source_crop_window(arr, *geometry)
+            saturation_crop_region = compute_saturation_stats(values, bit_depth, valid=valid)
 
     return {
         "sha256": sha256,
@@ -200,6 +249,8 @@ def _asset_info(
         ),
         "float_display_scale": float_display_scale,
         "float_scale_warning": float_scale_warning,
+        "lossy_jpeg": lossy_jpeg,                 # None, or what detect_lossy_jpeg found
+        "lossy_jpeg_warning": lossy_jpeg_warning,
     }
 
 
@@ -212,19 +263,160 @@ def _marker_set_name(project: Project, marker_set_id: str | None) -> str | None:
     return None
 
 
-def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]:
-    display = blot.display
-    crop = blot.crop
-    native_w, native_h = native_crop_size(project, blot)
-
-    _gamma = float(display.levels_gamma)
-    gamma_warning = (
+def _gamma_warning(gamma: float) -> str | None:
+    """The gamma disclosure sentence for one display, or None when linear."""
+    _gamma = float(gamma)
+    return (
         f"Nonlinear gamma adjustment applied (γ = {_gamma:.2f}). "
         f"This is a permitted display adjustment but MUST be disclosed in the figure "
         f"legend or Methods per journal image-integrity guidelines (e.g. Nature, JCB). "
         f"Not suitable for densitometric quantification."
         if abs(_gamma - 1.0) > 1e-3 else None
     )
+
+
+def _crop_dict(crop) -> dict[str, Any]:
+    return {
+        "x": crop.x,
+        "y": crop.y,
+        "w": crop.w,
+        "h": crop.h,
+        "mode": crop.mode,
+        "ladder_anchor": crop.ladder_anchor,
+    }
+
+
+def _channel_display_fields(display) -> dict[str, Any]:
+    """
+    The DisplaySettings fields of one NIR channel that change its rendered
+    pixels (levels -> rotation -> flip -> crop, see
+    Workspace.ensure_blot_crop_preview), plus auto_contrast, reported as the
+    blot record always has. Per-channel display analysis (e.g. levels
+    clipping) belongs here, so it appears in every channel record at once.
+    """
+    return {
+        "levels": {
+            "black": display.levels_black,
+            "white": display.levels_white,
+            "gamma": display.levels_gamma,
+        },
+        "invert": display.invert,
+        "auto_contrast": display.auto_contrast,
+        "rotation_deg": display.rotation_deg,
+        "flip_horizontal": display.flip_horizontal,
+        "flip_vertical": display.flip_vertical,
+        "gamma_warning": _gamma_warning(display.levels_gamma),
+    }
+
+
+def _pct(fraction: float) -> str:
+    if 0.0 < fraction < 0.001:
+        return "< 0.1 %"
+    return f"{fraction * 100:.1f} %"
+
+
+def levels_clipping_warns(clipping: dict[str, Any] | None) -> bool:
+    """The warning rule: solid displayed clipping on either side, with the
+    same 3x3 erosion and the same threshold as source saturation."""
+    if not clipping:
+        return False
+    return (
+        clipping["white_solid_count"] >= SATURATION_SOLID_PIXEL_THRESHOLD
+        or clipping["black_solid_count"] >= SATURATION_SOLID_PIXEL_THRESHOLD
+    )
+
+
+def levels_clipping_source_sentence(clipping: dict[str, Any]) -> str | None:
+    """How many of the clipped displayed pixels were at full scale or at 0
+    in the source, as a sentence; None for a float source or when nothing is
+    clipped. Shared by the report warning and the live readout's tooltip."""
+    full, zero = clipping["source_at_full_scale_count"], clipping["source_at_zero_count"]
+    clipped = clipping["white_count"] + clipping["black_count"]
+    if full is None or not clipped:
+        return None
+    subject = "Of this pixel" if clipped == 1 else "Of these pixels"
+    verb = "was" if full == 1 else "were"
+    return f"{subject}, {full:,} {verb} already at full scale and {zero:,} at zero in the source."
+
+
+def levels_clipping_warning(clipping: dict[str, Any]) -> str | None:
+    """The report sentence for a levels-clipping record, or None. States
+    what the display shows (and what the source held there); never says why."""
+    if not levels_clipping_warns(clipping):
+        return None
+    sides = []
+    for side in ("white", "black"):
+        n = clipping[f"{side}_count"]
+        if not n:
+            continue
+        solid = (", including solid regions"
+                 if clipping[f"{side}_solid_count"] >= SATURATION_SOLID_PIXEL_THRESHOLD else "")
+        sides.append((side, n, clipping[f"{side}_fraction"], solid))
+    (s1, n1, f1, solid1), rest = sides[0], sides[1:]
+    text = f"{_pct(f1)} of the displayed crop ({n1:,} px) is pure {s1}{solid1}"
+    for s2, n2, f2, solid2 in rest:
+        text += f", and {_pct(f2)} ({n2:,} px) is pure {s2}{solid2}"
+    text += "."
+    source = levels_clipping_source_sentence(clipping)
+    if source is None:
+        text += " Source values are not assessable (float source)."
+    else:
+        text += f" {source}"
+    return (text + " Some journals, such as Journal of Cell Science, do not accept "
+            "high-contrast blot images.")
+
+
+def _levels_clipping_record(workspace: Workspace, args: CropRenderArgs) -> dict[str, Any] | None:
+    """Levels clipping of the crop as the figure shows it (the preview
+    renderer's own output for these arguments), with the warning. None if
+    the asset is not in the workspace (nothing to measure)."""
+    try:
+        path = workspace.asset_original_file(args.sha256)
+    except FileNotFoundError:
+        return None
+    record = levels_clipping_counts(load_image_as_uint16(path), get_bit_depth(path), args)
+    record["warning"] = levels_clipping_warning(record)
+    return record
+
+
+def _channel_record(workspace: Workspace, project: Project, blot, ch) -> dict[str, Any]:
+    """
+    One NIR channel, as rendered: its own asset, its EFFECTIVE crop (its own,
+    or blot.crop as fallback) and its own display. The crop size actually cut
+    is native_crop_size(project, blot) -- the same blot-level size the
+    renderer and the preview cache use for every channel -- and crop-region
+    saturation is computed on that region of the channel's own source.
+    """
+    eff = blot.get_channel_crop(ch.channel_index)
+    native_w, native_h = native_crop_size(project, blot)
+    args = crop_render_args(blot, project.panel, project=project, channel=ch)
+    return {
+        "channel_index": ch.channel_index,
+        "wavelength_nm": ch.wavelength_nm,
+        "filter_name": ch.filter_name,
+        "channel_label": ch.channel_label,
+        "fluorophore": ch.fluorophore,
+        "antibody_name": ch.antibody_name,
+        "protein_label": {
+            "text": ch.protein_label.text,
+            "font_size_pt": ch.protein_label.font_size_pt,
+        },
+        "included_in_final": ch.included_in_final,
+        "crop_source": "channel" if ch.crop is not None else "blot_fallback",
+        "crop": _crop_dict(eff),
+        "native_crop_px": {"w": round(native_w), "h": round(native_h)},
+        **_channel_display_fields(ch.display),
+        "levels_clipping": _levels_clipping_record(workspace, args),
+        "source_image": _asset_info(workspace, project, ch.asset_sha256, crop_args=args),
+    }
+
+
+def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]:
+    display = blot.display
+    crop = blot.crop
+    native_w, native_h = native_crop_size(project, blot)
+
+    gamma_warning = _gamma_warning(display.levels_gamma)
 
     # For NIR blots, rendering uses per-channel display, not blot.display.
     # Inspect each channel's gamma independently so non-default channel gammas
@@ -243,28 +435,31 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
             )
             gamma_warning = f"{gamma_warning} {nir_msg}" if gamma_warning else nir_msg
 
+    is_nir = getattr(blot, "is_nir", lambda: False)()
+    # The ECL render path (blot's own asset, display and crop). For an NIR
+    # blot this describes blot.display, which the figure does not render:
+    # its levels clipping is null, the channel records carry the real ones.
+    blot_args = crop_render_args(blot, project.panel, -1, project=project)
     record = {
         "blot_id": blot.id,
+        "modality": blot.modality,
+        "display_name": blot.display_name,
+        "antibody_name": blot.antibody_name,
         "protein_label": {
             "text": blot.protein_label.text,
             "font_size_pt": blot.protein_label.font_size_pt,
         },
         "gamma_warning": gamma_warning,
-        "source_image": _asset_info(
-            workspace, project, blot.asset_sha256,
-            crop_rect=(crop.x, crop.y, native_w, native_h),
-        ),
+        "source_image": _asset_info(workspace, project, blot.asset_sha256, crop_args=blot_args),
         "physical_scale": blot_scale_record(project, blot),
         "operations": {
-            "crop": {
-                "x": crop.x,
-                "y": crop.y,
-                "w": crop.w,
-                "h": crop.h,
-                "mode": crop.mode,
-                "ladder_anchor": crop.ladder_anchor,
-            },
+            "crop": _crop_dict(crop),
+            # The region actually cut: the shared template in this blot's
+            # native pixels (as channel records' native_crop_px).
+            "native_crop_px": {"w": round(native_w), "h": round(native_h)},
             "rotation_deg": display.rotation_deg,
+            "flip_horizontal": display.flip_horizontal,
+            "flip_vertical": display.flip_vertical,
             "levels": {
                 "black": display.levels_black,
                 "white": display.levels_white,
@@ -272,6 +467,7 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
             },
             "invert": display.invert,
             "auto_contrast": display.auto_contrast,
+            "levels_clipping": None if is_nir else _levels_clipping_record(workspace, blot_args),
         },
         "overlay": {
             "present": blot.overlay_asset_sha256 is not None,
@@ -306,6 +502,11 @@ def _blot_record(workspace: Workspace, project: Project, blot) -> dict[str, Any]
             blot.overlay_ladder.model_dump()
             if getattr(blot, "overlay_ladder", None) is not None
             else None
+        ),
+        # One record per NIR channel, in model order; [] for ECL blots.
+        "channels": (
+            [_channel_record(workspace, project, blot, ch) for ch in blot.channels]
+            if is_nir else []
         ),
     }
 
@@ -458,7 +659,7 @@ def build_integrity_report(
     exported_files = exported_files or []
 
     report = {
-        "schema": "pysternblot.integrity_report.v3",
+        "schema": REPORT_SCHEMA,
         "created_utc": _utc_now(),
         "pysternblot_version": __version__,
         "operation_log_chain": verify_log_chain(project).model_dump(),
@@ -488,6 +689,7 @@ def build_integrity_report(
             "crop_template": project.panel.crop_template.model_dump(),
             "reference_pixel_size_um": project.panel.reference_pixel_size_um,
             "physical_scale_warnings": scale_warnings(project),
+            "figure_reference": project.panel.figure_reference,
         },
         "blots": [
             _blot_record(workspace, project, blot)
@@ -529,6 +731,26 @@ def write_integrity_json(report: dict[str, Any], path: str | Path) -> Path:
     return path
 
 
+# --- HTML report -----------------------------------------------------------
+# Every value interpolated into the HTML goes through _esc: report values can
+# come from an imported .pbarchive (labels, names, ids, the operation log) or
+# from a crafted source file's tags (acquisition metadata). Markup produced on
+# purpose (<br>, <b>, <code>, <td style=...>) stays outside the escaped parts.
+
+def _esc(value: Any, *, blank_none: bool = False) -> str:
+    """html.escape(str(value), quote=True); None as '' if blank_none."""
+    if value is None and blank_none:
+        return ""
+    return html.escape(str(value), quote=True)
+
+
+# Defence in depth: no script, no external or embedded load of any kind
+# (the report embeds no images). style-src covers the <style> block and the
+# style= attributes; base-uri and form-action do not fall back to
+# default-src, so they are stated explicitly.
+REPORT_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+
+
 _EXPORT_STATUS_STYLE = {
     "ok": "background:#dcfce7;color:#166534;font-weight:bold;",
     "changed": "background:#fee2e2;color:#991b1b;font-weight:bold;",
@@ -558,7 +780,7 @@ _EXPORT_STATUS_TEXT = {
 def _exports_html(exports: list[dict[str, Any]]) -> str:
     """The "Exported files" table. Every interpolated value is escaped:
     paths are chosen by the user."""
-    esc = lambda v: html.escape("" if v is None else str(v))  # noqa: E731
+    esc = functools.partial(_esc, blank_none=True)
     intro = (
         "<p>The recorded SHA-256 identifies each file as written by Pystern Blot. "
         "Files re-encoded downstream (e.g. by a journal's submission system) will not match.</p>"
@@ -615,7 +837,7 @@ def _exports_html(exports: list[dict[str, Any]]) -> str:
 def _canvas_html(panel: dict[str, Any]) -> str:
     """The "Canvas" section (only for a project with a canvas)."""
     canvas = panel.get("canvas")
-    esc = lambda v: html.escape("" if v is None else str(v))  # noqa: E731
+    esc = functools.partial(_esc, blank_none=True)
     if "canvas_unrecognized" in panel:
         return (
             "<h2>Canvas</h2>\n"
@@ -650,6 +872,227 @@ def _canvas_html(panel: dict[str, Any]) -> str:
     )
 
 
+_AMBER = "background:#fef3c7;color:#92400e;font-weight:bold;"
+_RED = "background:#fee2e2;color:#991b1b;font-weight:bold;"
+
+
+def _bit_depth_cells(src: dict[str, Any]) -> tuple[str, str]:
+    """(bit-depth <td>, bit-depth warning text) for one source image."""
+    sample_format_val = src.get("sample_format")
+    source_bits_val = src.get("source_bits")
+    depth_suffix = ""
+    if sample_format_val == "float":
+        depth_suffix = (
+            f" (float32 in memory; {source_bits_val}-bit float source)"
+            if source_bits_val else " (float32 in memory)"
+        )
+    elif source_bits_val and source_bits_val != src.get("bit_depth"):
+        depth_suffix = f" ({source_bits_val}-bit source)"
+
+    if src.get("bit_depth") == 8:
+        bit_depth_cell = (
+            f'<td style="{_AMBER}">'
+            f"8-bit ⚠ Not recommended for quantification{_esc(depth_suffix)}</td>"
+        )
+    else:
+        bit_depth_cell = f'<td>{_esc(src.get("bit_depth", ""))}{_esc(depth_suffix)}</td>'
+
+    return bit_depth_cell, _esc(src.get("bit_depth_warning") or "")
+
+
+def _gamma_cell(gamma_warning_val: str) -> str:
+    if gamma_warning_val:
+        return f'<td style="{_AMBER}">{_esc(gamma_warning_val)}</td>'
+    return "<td></td>"
+
+
+def _levels_clipping_line(clipping: dict[str, Any]) -> str:
+    """One factual line: displayed white/black clipping, solid counts, and
+    the source values under the clipped pixels (when assessable)."""
+    def side(name: str) -> str:
+        return (f"{name} {clipping[f'{name}_count']:,} px ({_pct(clipping[f'{name}_fraction'])}), "
+                f"{clipping[f'{name}_solid_count']:,} solid")
+    line = f"Levels clipping: {side('white')}; {side('black')}"
+    if clipping.get("source_at_full_scale_count") is not None:
+        line += (f"; source at full scale {clipping['source_at_full_scale_count']:,}, "
+                 f"at zero {clipping['source_at_zero_count']:,}")
+    return line
+
+
+def _levels_cell(levels: dict[str, Any], clipping: dict[str, Any] | None = None) -> str:
+    """Levels <td>: black–white and gamma, then, when given, the levels
+    clipping of the displayed crop and its warning; amber when the clipping
+    rule fires. Without clipping, the cell is exactly the pre-1.5 cell."""
+    text = f'{_esc(levels["black"])}–{_esc(levels["white"])}, γ={_esc(levels["gamma"])}'
+    if not isinstance(clipping, dict):
+        return f"<td>{text}</td>"
+    lines = [_levels_clipping_line(clipping)]
+    if clipping.get("warning"):
+        lines.append(f"⚠ {clipping['warning']}")
+    text += "".join(f"<br>{_esc(line)}" for line in lines)
+    style = f' style="{_AMBER}"' if levels_clipping_warns(clipping) else ""
+    return f"<td{style}>{text}</td>"
+
+
+def _saturation_cell(src: dict[str, Any]) -> str:
+    """Whole-image and crop-region saturation <td> for one source image."""
+    sat_severity, sat_message = _saturation_message(src.get("saturation"))
+    crop_severity, crop_message = _saturation_crop_message(src.get("saturation_crop_region"))
+
+    sat_lines = [f"Whole image: {sat_message}"]
+    if src.get("saturation_crop_region") is not None or crop_severity != "not_assessed":
+        sat_lines.append(f"Crop region: {crop_message}")
+
+    float_scale_warning_val = src.get("float_scale_warning") or ""
+    if float_scale_warning_val:
+        sat_lines.append(f"⚠ {float_scale_warning_val}")
+
+    if sat_severity == "warning" or crop_severity == "warning" or float_scale_warning_val:
+        sat_style = _AMBER
+    elif sat_severity == "not_assessed" or sat_severity == "not_assessable":
+        sat_style = "background:#f3f4f6;color:#4b5563;"
+    else:
+        sat_style = ""
+    return f'<td style="{sat_style}">{"<br>".join(_esc(line) for line in sat_lines)}</td>'
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _acquisition_cell(src: dict[str, Any]) -> str:
+    """
+    Acquisition-metadata <td> for one source image. Never raises:
+    acquisition_metadata is a free dict that an imported .pbarchive or a
+    crafted file's tags can fill with anything. A value of the expected type
+    renders exactly as before; any other value is shown as str(value).
+    Every value is escaped.
+    """
+    acq = src.get("acquisition_metadata") or {}
+    if not isinstance(acq, dict) or not acq:
+        return "<td></td>"
+
+    def pairs(value: Any) -> str:
+        # "k=v, ..." for a dict; str(value) for anything else.
+        if isinstance(value, dict):
+            return ", ".join(f"{k}={v}" for k, v in value.items())
+        return str(value)
+
+    acq_parts = []
+    if acq.get("channel") is not None:
+        acq_parts.append(f"<b>Channel: {_esc(acq['channel'])}</b>")
+    if acq.get("model"):
+        acq_parts.append(f"Instrument: {_esc(acq['model'])}")
+    if acq.get("instrument_serial"):
+        acq_parts.append(f"Serial: {_esc(acq['instrument_serial'])}")
+    if acq.get("serial_number"):
+        acq_parts.append(f"Serial: {_esc(acq['serial_number'])}")
+    if acq.get("imaging_mode"):
+        acq_parts.append(f"Mode: {_esc(acq['imaging_mode'])}")
+    if acq.get("exposure_s") is not None:
+        exposure = acq["exposure_s"]
+        exposure_text = format(exposure, "g") if _is_number(exposure) else str(exposure)
+        acq_parts.append(f"Exposure: {_esc(exposure_text)} s")
+    if acq.get("binning"):
+        acq_parts.append(f"Binning: {_esc(acq['binning'])}")
+    if acq.get("image_area_mm"):
+        area = acq["image_area_mm"]
+        if isinstance(area, (list, tuple)) and len(area) >= 2:
+            acq_parts.append(f"Image area: {_esc(area[0])} × {_esc(area[1])} mm")
+        else:
+            acq_parts.append(f"Image area: {_esc(area)} mm")
+    if acq.get("software"):
+        acq_parts.append(f"Software: {_esc(acq['software'])}")
+    if acq.get("datetime"):
+        acq_parts.append(f"Acquired: {_esc(acq['datetime'])}")
+    if acq.get("pixel_size_um") is not None:
+        px = acq["pixel_size_um"]
+        px_text = f"{float(px):.1f}" if _is_number(px) else str(px)
+        acq_parts.append(f"Pixel size: {_esc(px_text)} µm")
+    if acq.get("scale_type"):
+        acq_parts.append(f"<b>Scale: {_esc(acq['scale_type'])}</b>")
+    if acq.get("scan_mode"):
+        acq_parts.append(f"Mode: {_esc(acq['scan_mode'])}")
+    if acq.get("scan_speed"):
+        acq_parts.append(f"Speed: {_esc(acq['scan_speed'])}")
+    if acq.get("laser_name"):
+        acq_parts.append(f"Laser: {_esc(acq['laser_name'])}")
+    if acq.get("pmt_voltage") is not None:
+        acq_parts.append(f"PMT: {_esc(acq['pmt_voltage'])} V")
+    if acq.get("laser_power_mode"):
+        acq_parts.append(f"Laser power: {_esc(acq['laser_power_mode'])}")
+    if acq.get("corrections"):
+        acq_parts.append(f"Corrections: {_esc(pairs(acq['corrections']))}")
+    if acq.get("signal_process"):
+        acq_parts.append(f"Signal: {_esc(pairs(acq['signal_process']))}")
+    return f'<td style="font-size:11px;">{"<br>".join(acq_parts)}</td>'
+
+
+def _flip_suffix(ops: dict[str, Any]) -> str:
+    """'' when no flip is set, so an unflipped row reads exactly as before."""
+    flips = [name for name, key in (("horizontal", "flip_horizontal"), ("vertical", "flip_vertical"))
+             if ops.get(key)]
+    return f"; flip: {' + '.join(flips)}" if flips else ""
+
+
+def _lossy_row(label: str, src: dict[str, Any] | None) -> str:
+    """A full-width red row under the blot/channel whose stored source is
+    JPEG-coded; '' otherwise (no row, nothing changes)."""
+    warning = (src or {}).get("lossy_jpeg_warning")
+    if not warning:
+        return ""
+    return f"""
+        <tr>
+          <td colspan="14" style="{_RED}">⚠ {_esc(label)}: {_esc(warning)}</td>
+        </tr>
+        """
+
+
+def _channel_row(blot_id: str, ch: dict[str, Any]) -> str:
+    """One NIR channel sub-row, in the blot table's 14 columns. Every value
+    is escaped."""
+    e = _esc
+    src = ch["source_image"]
+
+    name = ch.get("channel_label") or (
+        f'{ch["wavelength_nm"]} nm' if ch.get("wavelength_nm") is not None else ""
+    ) or ch.get("filter_name") or ""
+    title = f'↳ {e(blot_id)} ch{e(ch["channel_index"])}' + (f" · {e(name)}" if name else "")
+    if not ch.get("included_in_final", True):
+        title += "<br>(not in final figure)"
+
+    protein = e(ch["protein_label"]["text"])
+    if ch.get("antibody_name"):
+        protein += f'<br>Antibody: {e(ch["antibody_name"])}'
+
+    bit_depth_cell, warning_text = _bit_depth_cells(src)
+    crop = ch["crop"]
+    native = ch["native_crop_px"]
+    crop_text = f'x={e(crop["x"])}, y={e(crop["y"])}, w={e(native["w"])}, h={e(native["h"])}'
+    if ch["crop_source"] == "blot_fallback":
+        crop_text += " (fallback: blot crop)"
+    levels = ch["levels"]
+
+    return f"""
+        <tr style="background:#fafafa;">
+          <td>{title}</td>
+          <td>{protein}</td>
+          <td>{e(src["filename"])}<br><code>{e(src["sha256"])}</code></td>
+          {bit_depth_cell}
+          <td>{warning_text}</td>
+          {_gamma_cell(ch.get("gamma_warning") or "")}
+          {_saturation_cell(src)}
+          {_acquisition_cell(src)}
+          <td>{e(src["width_px"])} × {e(src["height_px"])}</td>
+          <td>— (blot)</td>
+          <td>{crop_text}</td>
+          <td>{e(ch["rotation_deg"])}{e(_flip_suffix(ch))}</td>
+          {_levels_cell(levels, ch.get("levels_clipping"))}
+          <td>—</td>
+        </tr>
+        """
+
+
 def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
     path = Path(path)
 
@@ -659,102 +1102,10 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
         ops = blot["operations"]
         overlay = blot["overlay"]
 
-        sample_format_val = src.get("sample_format")
-        source_bits_val = src.get("source_bits")
-        depth_suffix = ""
-        if sample_format_val == "float":
-            depth_suffix = (
-                f" (float32 in memory; {source_bits_val}-bit float source)"
-                if source_bits_val else " (float32 in memory)"
-            )
-        elif source_bits_val and source_bits_val != src.get("bit_depth"):
-            depth_suffix = f" ({source_bits_val}-bit source)"
-
-        if src.get("bit_depth") == 8:
-            bit_depth_cell = (
-                '<td style="background:#fef3c7;color:#92400e;font-weight:bold;">'
-                f"8-bit ⚠ Not recommended for quantification{depth_suffix}</td>"
-            )
-        else:
-            bit_depth_cell = f'<td>{src.get("bit_depth", "")}{depth_suffix}</td>'
-
-        warning_text = src.get("bit_depth_warning") or ""
-
-        gamma_warning_val = blot.get("gamma_warning") or ""
-        if gamma_warning_val:
-            gamma_cell = (
-                '<td style="background:#fef3c7;color:#92400e;font-weight:bold;">'
-                f"{gamma_warning_val}</td>"
-            )
-        else:
-            gamma_cell = "<td></td>"
-
-        sat_severity, sat_message = _saturation_message(src.get("saturation"))
-        crop_severity, crop_message = _saturation_crop_message(src.get("saturation_crop_region"))
-
-        sat_lines = [f"Whole image: {sat_message}"]
-        if src.get("saturation_crop_region") is not None or crop_severity != "not_assessed":
-            sat_lines.append(f"Crop region: {crop_message}")
-
-        float_scale_warning_val = src.get("float_scale_warning") or ""
-        if float_scale_warning_val:
-            sat_lines.append(f"⚠ {float_scale_warning_val}")
-
-        if sat_severity == "warning" or crop_severity == "warning" or float_scale_warning_val:
-            sat_style = "background:#fef3c7;color:#92400e;font-weight:bold;"
-        elif sat_severity == "not_assessed" or sat_severity == "not_assessable":
-            sat_style = "background:#f3f4f6;color:#4b5563;"
-        else:
-            sat_style = ""
-        saturation_cell = f'<td style="{sat_style}">{"<br>".join(sat_lines)}</td>'
-
-        acq = src.get("acquisition_metadata") or {}
-        if acq:
-            acq_parts = []
-            if acq.get("channel") is not None:
-                acq_parts.append(f"<b>Channel: {acq['channel']}</b>")
-            if acq.get("model"):
-                acq_parts.append(f"Instrument: {acq['model']}")
-            if acq.get("instrument_serial"):
-                acq_parts.append(f"Serial: {acq['instrument_serial']}")
-            if acq.get("serial_number"):
-                acq_parts.append(f"Serial: {acq['serial_number']}")
-            if acq.get("imaging_mode"):
-                acq_parts.append(f"Mode: {acq['imaging_mode']}")
-            if acq.get("exposure_s") is not None:
-                acq_parts.append(f"Exposure: {acq['exposure_s']:g} s")
-            if acq.get("binning"):
-                acq_parts.append(f"Binning: {acq['binning']}")
-            if acq.get("image_area_mm"):
-                area = acq["image_area_mm"]
-                acq_parts.append(f"Image area: {area[0]} × {area[1]} mm")
-            if acq.get("software"):
-                acq_parts.append(f"Software: {acq['software']}")
-            if acq.get("datetime"):
-                acq_parts.append(f"Acquired: {acq['datetime']}")
-            if acq.get("pixel_size_um") is not None:
-                acq_parts.append(f"Pixel size: {float(acq['pixel_size_um']):.1f} µm")
-            if acq.get("scale_type"):
-                acq_parts.append(f"<b>Scale: {acq['scale_type']}</b>")
-            if acq.get("scan_mode"):
-                acq_parts.append(f"Mode: {acq['scan_mode']}")
-            if acq.get("scan_speed"):
-                acq_parts.append(f"Speed: {acq['scan_speed']}")
-            if acq.get("laser_name"):
-                acq_parts.append(f"Laser: {acq['laser_name']}")
-            if acq.get("pmt_voltage") is not None:
-                acq_parts.append(f"PMT: {acq['pmt_voltage']} V")
-            if acq.get("laser_power_mode"):
-                acq_parts.append(f"Laser power: {acq['laser_power_mode']}")
-            if acq.get("corrections"):
-                corr_str = ", ".join(f"{k}={v}" for k, v in acq["corrections"].items())
-                acq_parts.append(f"Corrections: {corr_str}")
-            if acq.get("signal_process"):
-                sp_str = ", ".join(f"{k}={v}" for k, v in acq["signal_process"].items())
-                acq_parts.append(f"Signal: {sp_str}")
-            acq_cell = f'<td style="font-size:11px;">{"<br>".join(acq_parts)}</td>'
-        else:
-            acq_cell = "<td></td>"
+        bit_depth_cell, warning_text = _bit_depth_cells(src)
+        gamma_cell = _gamma_cell(blot.get("gamma_warning") or "")
+        saturation_cell = _saturation_cell(src)
+        acq_cell = _acquisition_cell(src)
 
         scale = blot.get("physical_scale") or {}
         scale_parts = []
@@ -779,7 +1130,10 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
         scale_style = (
             "background:#fef3c7;color:#92400e;font-weight:bold;" if scale.get("warnings") else ""
         )
-        scale_cell = f'<td style="font-size:11px;{scale_style}">{"<br>".join(scale_parts)}</td>'
+        scale_cell = (
+            f'<td style="font-size:11px;{scale_style}">'
+            f'{"<br>".join(_esc(part) for part in scale_parts)}</td>'
+        )
         native = scale.get("native_crop_px") or {}
         crop_size = (
             f'w={native["w"]}, h={native["h"]}' if native
@@ -788,35 +1142,43 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
 
         rows.append(f"""
         <tr>
-          <td>{blot["blot_id"]}</td>
-          <td>{blot["protein_label"]["text"]}</td>
-          <td><code>{src["sha256"]}</code></td>
+          <td>{_esc(blot["blot_id"])}</td>
+          <td>{_esc(blot["protein_label"]["text"])}</td>
+          <td><code>{_esc(src["sha256"])}</code></td>
           {bit_depth_cell}
           <td>{warning_text}</td>
           {gamma_cell}
           {saturation_cell}
           {acq_cell}
-          <td>{src["width_px"]} × {src["height_px"]}</td>
+          <td>{_esc(src["width_px"])} × {_esc(src["height_px"])}</td>
           {scale_cell}
-          <td>x={ops["crop"]["x"]}, y={ops["crop"]["y"]}, {crop_size}</td>
-          <td>{ops["rotation_deg"]}</td>
-          <td>{ops["levels"]["black"]}–{ops["levels"]["white"]}, γ={ops["levels"]["gamma"]}</td>
-          <td>{overlay["present"]}</td>
+          <td>x={_esc(ops["crop"]["x"])}, y={_esc(ops["crop"]["y"])}, {_esc(crop_size)}</td>
+          <td>{_esc(ops["rotation_deg"])}{_esc(_flip_suffix(ops))}</td>
+          {_levels_cell(ops["levels"], ops.get("levels_clipping"))}
+          <td>{_esc(overlay["present"])}</td>
         </tr>
         """)
+        rows.append(_lossy_row(f'{blot["blot_id"]} source', src))
+        rows.append(_lossy_row(f'{blot["blot_id"]} membrane overlay', overlay.get("asset")))
+
+        for ch in blot.get("channels") or []:
+            rows.append(_channel_row(blot["blot_id"], ch))
+            rows.append(_lossy_row(
+                f'{blot["blot_id"]} channel {ch["channel_index"]} source', ch["source_image"],
+            ))
 
     operation_rows = []
     for entry in report.get("operation_log", []):
         operation_rows.append(f"""
         <tr>
-          <td>{entry.get("timestamp_utc", "")}</td>
-          <td>{entry.get("operation", "")}</td>
-          <td>{entry.get("target_type", "") or ""}</td>
-          <td>{entry.get("target_id", "") or ""}</td>
-          <td>{entry.get("field", "") or ""}</td>
-          <td><code>{json.dumps(entry.get("old_value", None), ensure_ascii=False)}</code></td>
-          <td><code>{json.dumps(entry.get("new_value", None), ensure_ascii=False)}</code></td>
-          <td>{entry.get("note", "") or ""}</td>
+          <td>{_esc(entry.get("timestamp_utc", ""))}</td>
+          <td>{_esc(entry.get("operation", ""))}</td>
+          <td>{_esc(entry.get("target_type", "") or "")}</td>
+          <td>{_esc(entry.get("target_id", "") or "")}</td>
+          <td>{_esc(entry.get("field", "") or "")}</td>
+          <td><code>{_esc(json.dumps(entry.get("old_value", None), ensure_ascii=False))}</code></td>
+          <td><code>{_esc(json.dumps(entry.get("new_value", None), ensure_ascii=False))}</code></td>
+          <td>{_esc(entry.get("note", "") or "")}</td>
         </tr>
         """)
 
@@ -830,7 +1192,7 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
         "broken": "background:#fee2e2;color:#991b1b;font-weight:bold;",
     }.get(chain_status, "")
     chain_line = (
-        f'<p style="{chain_style}padding:6px;">{chain_message}</p>' if chain_message else ""
+        f'<p style="{chain_style}padding:6px;">{_esc(chain_message)}</p>' if chain_message else ""
     )
 
     operation_section = ""
@@ -861,14 +1223,22 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
 
     panel_scale_warnings = (report.get("panel") or {}).get("physical_scale_warnings") or []
     scale_warnings_html = "".join(
-        f'<p style="background:#fef3c7;color:#92400e;font-weight:bold;padding:6px;">⚠ {w}</p>'
+        f'<p style="background:#fef3c7;color:#92400e;font-weight:bold;padding:6px;">⚠ {_esc(w)}</p>'
         for w in panel_scale_warnings
+    )
+
+    # Only when set, so a report without one is unchanged.
+    figure_reference = (report.get("panel") or {}).get("figure_reference")
+    figure_reference_html = (
+        f"<p><strong>Figure reference:</strong> {_esc(figure_reference)}</p>\n"
+        if figure_reference else ""
     )
 
     html = f"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{REPORT_CSP}">
 <title>Pystern Blot integrity report</title>
 <style>
 body {{ font-family: Arial, sans-serif; margin: 32px; color: #222; }}
@@ -884,11 +1254,11 @@ code {{ font-size: 11px; word-break: break-all; }}
 <h1>Pystern Blot integrity report</h1>
 
 <div class="summary">
-<p><strong>Project:</strong> {report["project"]["name"]}</p>
-<p><strong>Project ID:</strong> {report["project"]["id"]}</p>
-<p><strong>Created UTC:</strong> {report["created_utc"]}</p>
-<p><strong>Pystern Blot version:</strong> {report["pysternblot_version"]}</p>
-<p><strong>Schema:</strong> {report["schema"]}</p>
+<p><strong>Project:</strong> {_esc(report["project"]["name"])}</p>
+{figure_reference_html}<p><strong>Project ID:</strong> {_esc(report["project"]["id"])}</p>
+<p><strong>Created UTC:</strong> {_esc(report["created_utc"])}</p>
+<p><strong>Pystern Blot version:</strong> {_esc(report["pysternblot_version"])}</p>
+<p><strong>Schema:</strong> {_esc(report["schema"])}</p>
 </div>
 {scale_warnings_html}
 
@@ -945,7 +1315,7 @@ def build_detailed_integrity_report(
         exported_files=exported_files,
     )
 
-    report["schema"] = "pysternblot.detailed_integrity_report.v3"
+    report["schema"] = DETAILED_REPORT_SCHEMA
     report["operation_log"] = [
         entry.model_dump()
         for entry in getattr(project, "operation_log", [])

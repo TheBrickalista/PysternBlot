@@ -45,9 +45,16 @@ Project
     ├── layout (order: list[blot_id])
     ├── legend (upper_rows / lower_rows: LegendRow — cells, cell_groups, parent_groups)
     ├── lane_layout (header_block, groups)
-    └── canvas (Optional[Canvas]: preset snapshot, page_width/height_mm,
-                panel_width_mm, panel_height_mm | None = fit) — format 2
+    ├── canvas (Optional[Canvas]: preset snapshot, page_width/height_mm,
+    │           panel_width_mm, panel_height_mm | None = fit) — format 2
+    └── figure_reference (Optional[str]: "Fig. 2B"; a project is one panel)
 ```
+
+`panel.figure_reference` needs no format bump: a format 1 reader keeps it as
+an unknown field. It changes only through `MainWindow.set_figure_reference()`,
+one `figure_reference_changed` entry (old → new) and a save; the Figure tab's
+field calls it. The integrity report carries it as `panel.figure_reference`
+(null when unset); the HTML report shows it only when set.
 
 `Project` also holds `assets: dict[sha256, AssetEntry]`, `marker_sets`, and
 `operation_log`. `ProjectMeta` (the lightweight record stored alongside each
@@ -218,6 +225,55 @@ calls `apply_panel_drag` (deferred past the mouse event), which goes through
 `MainWindow.set_canvas`, the single entry point for a canvas change (one
 `canvas_changed` entry, then a save; `fit_view=False` keeps the zoom).
 
+### EPS export (`eps_engine.py`)
+
+Qt 6 has no PostScript output, so the final-figure EPS goes through a Python
+`QPaintEngine`: `EpsPaintDevice` (a page of w × h pt at `_PDF_RESOLUTION`
+dpi; `metric()` and `paintEngine()` only, the engine kept referenced from
+Python) and `EpsPaintEngine`, which claims all paint-engine features (with
+none, Qt rasterises text, images and lines). `export_final_eps` uses the
+PDF's page geometry (`_figure_size_pt` without a canvas, the exact panel box
+with one, stated in `%%HiResBoundingBox`; `%%BoundingBox` rounded outwards)
+and the PDF's painter setup (`_figure_painter_setup`, shared with
+`_write_scene_pdf` / `_write_canvas_pdf`), then calls `scene.render()` as the
+PDF does: one drawing path, and cosmetic pens one device pixel wide in both.
+
+- **Text as outlines.** `drawTextItem` is left to `QPaintEngine`'s default,
+  which fills each text run's glyph outlines (`drawPath`). No font is embedded
+  or named. Editable text is the PDF's and SVG's job: Affinity converts EPS
+  text to curves whatever the file contains (a spike with embedded Type 42
+  fonts showed it), and journals that ask for EPS then never depend on fonts.
+- **Vectors.** Every draw is `gsave`, the clip paths (device space;
+  `ReplaceClip` resets them, `IntersectClip` adds one, `clip`/`eoclip` by
+  fill rule), the item transform, the drawing, `grestore`. Paths fill with
+  `fill` / `eofill` by their fill rule; pens map width, colour, cap (Qt's
+  default SquareCap is `2 setlinecap`), join, miter limit and dashes (the
+  dash array Qt's PDF engine writes). A cosmetic pen is stroked after
+  `pbDev setmatrix` (the device matrix), so its width is in device pixels.
+- **Images**: lossless at their own pixel size, 8 bits per component,
+  `/FlateDecode` + `/ASCII85Decode` in an image dictionary (never DCT);
+  `/DeviceGray` when every pixel is grey, else `/DeviceRGB`; 16-bit grey is
+  reduced by Qt's conversion, which gives exactly the PDF's pixels
+  (`tests/test_eps_export.py` compares every 16-bit level); alpha is
+  composited onto white. The source rect is honoured (the whole image is
+  written, clipped to the target).
+- **No silent degradation.** PostScript has no transparency: opacity or a
+  colour alpha below 1, any brush but a solid colour, a composition mode
+  other than SourceOver, a perspective transform or a tiled pixmap is
+  recorded as a problem, and `write()` raises `EpsUnsupportedError` (the
+  export shows it; nothing is written or logged). A Python exception cannot
+  cross Qt's C++ painter, so every engine method records its own errors the
+  same way. The final-figure scene uses none of these (the Multiply membrane
+  overlay exists only in the provenance scene).
+
+The file is DSC 3.0 (`%!PS-Adobe-3.0 EPSF-3.0`, LanguageLevel 3, one page,
+prolog in a private `PysternBlotEPS` dictionary), written through a temp file
+and logged as `export_generated` (`format: "eps"`, field `final_eps`, the
+canvas provenance on a canvas). The rendering tests compare Ghostscript's
+rendering with Qt's raster of the same figure (the PNG export on a canvas);
+CI installs Ghostscript and sets `PYSTERNBLOT_REQUIRE_GS=1` so they never
+skip.
+
 ## Physical scale (`physical_scale.py`)
 
 Some instruments export a fixed pixel grid whatever area was imaged (ImageQuant
@@ -262,8 +318,8 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, 
 - **`marker_set_mixin.py`** — protein-ladder preset CRUD.
 - **`overlay_ladder_mixin.py`** — overlay-ladder assignment and protein-label
   controls.
-- **`export_mixin.py`** — PNG/PDF/SVG/TIFF and integrity-report exports, with a
-  pre-export 8-bit warning.
+- **`export_mixin.py`** — PNG/PDF/SVG/EPS/TIFF and integrity-report exports,
+  with a pre-export 8-bit warning.
 - **`legend_tab.py`** — standalone legend-editing widget. It compares the
   legend with its last committed state on each committed edit, and
   `take_edits()` gives the log entries (`legend_mode_changed`,
@@ -274,11 +330,65 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, 
 ## Integrity reporting (`integrity.py`)
 
 `build_integrity_report()` constructs project metadata, panel layout, and a
-per-blot provenance record. For each blot, `_asset_info()` opens the stored
-original, re-verifies its SHA-256, and records bit depth, dimensions, and mode;
-8-bit assets get a `bit_depth_warning`, highlighted amber in the HTML report.
+per-blot provenance record. For each asset (blot source, NIR channel source,
+membrane overlay), `_asset_info()` opens the stored original, re-verifies its
+SHA-256, and records bit depth, dimensions, and mode; 8-bit assets get a
+`bit_depth_warning`, highlighted amber in the HTML report. It also records
+`lossy_jpeg` (what `image_utils.detect_lossy_jpeg()` finds in the stored
+original: a JPEG file or a JPEG-compressed TIFF, which can reach the store
+from a 1.0.0–1.0.2 project or a `.pbarchive` import) and a
+`lossy_jpeg_warning`, shown as a red row in the HTML report.
+
+Each blot record carries `modality`, `display_name`, `antibody_name`, the
+blot-level `operations` (crop, rotation, flips, levels, invert) and
+`channels`: `[]` for ECL blots, and for NIR blots one record per channel, in
+model order, built by `_channel_record()`. A channel record holds the
+channel's identity and labels, `crop_source` (`"channel"` or
+`"blot_fallback"`), its effective `crop` (`Blot.get_channel_crop`), the
+`native_crop_px` actually cut (`native_crop_size(project, blot)`, as the
+renderer uses), its own display fields (levels, invert, rotation, flips,
+`gamma_warning`; `_channel_display_fields()`), and `source_image`: the
+channel asset's `_asset_info()`, with crop-region saturation computed on that
+channel's effective crop. The HTML report shows one sub-row per channel under
+its blot.
+
+Crop geometry has one source: `storage.crop_render_args()` returns the
+renderer's arguments (`CropRenderArgs`: asset, levels, rotation, flips and
+the crop window in the rotated, flipped frame) for a blot or a channel; the
+preview cache, the report and the live readout all use it. Crop-region
+saturation reads the **source** pixels under the displayed crop through
+`image_utils.source_crop_window()`: the inverse of the renderer's own affine
+matrix (`_rotation_window()`, shared with `levels_rotate_flip_crop_uint16`),
+nearest neighbour, with a validity mask for Pillow's out-of-source fill, which
+is not counted.
+
+Each ECL blot's `operations` and each channel record carry `levels_clipping`
+(`null` at NIR blot level, whose `blot.display` the figure does not render):
+`compute_levels_clipping()` on the rendered crop, in display terms, with the
+fill excluded. It gives white and black counts, fractions and solid counts
+(the same 3×3 erosion as saturation), `source_at_full_scale_count` and
+`source_at_zero_count` over the clipped pixels (`null` for float sources),
+`out_of_source_count`, and `warning`. The rule (`levels_clipping_warns()`) is a
+solid count reaching `SATURATION_SOLID_PIXEL_THRESHOLD` on either side. The
+wording (`levels_clipping_warning()`) states what the display shows and what
+the source held there, never a cause. The HTML report shows it in the
+Levels cell (`_levels_cell()`), amber when the rule fires; the Saturation
+cell keeps source saturation only. The main window shows the same counts next to the levels
+controls (`levels_clipping_readout()`), measured from the preview render
+through `ensure_blot_crop_preview(on_render=...)`; it is display-only.
+
 A detailed variant embeds the full chronological operation log. The schema is
-`pysternblot.integrity_report.v3` (`…detailed_integrity_report.v3`).
+`pysternblot.integrity_report.v4` (`…detailed_integrity_report.v4`).
+
+`write_integrity_html()` treats every report value as untrusted, since labels,
+names, ids, the operation log and acquisition metadata can come from an
+imported `.pbarchive` or from a source file's tags. Every value is escaped
+with `_esc()` (`html.escape(str(value), quote=True)`), and markup produced on
+purpose, such as `<br>`, is joined around the escaped parts. The page carries a
+Content-Security-Policy (`REPORT_CSP`) that forbids all scripts and external
+loads. Malformed acquisition metadata (a string where a number is expected, a
+scalar where a list or dict is expected) is shown as text rather than making
+the report fail.
 
 `collect_exports()` derives the report's `exports` from the operation log:
 every `export_generated` entry (which records `path`, `format`, `sha256` and
@@ -287,6 +397,44 @@ re-hashed against the file now at its path and given a status (`ok`,
 `changed`, `missing`, `unreadable`, `not_recorded`, `superseded`);
 `exports_summary` counts them, and the HTML report lists them in an "Exported
 files" table.
+
+### Blot transparency PDF (`transparency.py`)
+
+`write_blot_transparency_pdf()` writes a cover page and one page per figure
+row (`render._render_rows`: included ECL blots, included NIR channels, in
+`layout.order`). Every printed value comes from the integrity report passed
+in (`figure_rows()` pairs each row with its blot or channel record, channels
+by position); `excluded_items()` names what has no row. The export
+(`_ExportMixin.export_blot_transparency`, dialog `ui/transparency_dialog.py`)
+logs a changed figure reference through `set_figure_reference()`, saves,
+writes the report JSON and HTML, then the PDF citing the JSON's SHA-256, then
+optionally the included rows' sources (`_export_source_rows`, shared with
+**Export All Source Files**). Each file gets `export_generated` with its hash
+(formats `integrity_report_json`, `integrity_report_html`,
+`blot_transparency_pdf`), then a save.
+
+Each page shows the figure view (`build_provenance_scene` as the app shows
+it) and, when `RowDisplay.needs_as_acquired` (levels not 0..full scale with
+γ 1, or a rotation or flip), an "as acquired" view: the same scene built with
+`display_override=as_acquired_display(...)` (linear levels, no rotation, no
+flips, the figure's invert; the overlay's own settings unchanged). Its
+outline is the displayed crop window mapped back to source coordinates by
+`image_utils.crop_window_source_corners()`, which uses `_rotation_window`'s
+matrix, the transform `source_crop_window` uses. Markers come from
+`render._figure_marker_bands` (the figure's own filter) and are drawn on the
+figure view, and on the as-acquired view only when its orientation is the
+figure's. On the figure view, pixels outside the source
+(`image_utils.displayed_source_mask`, the validity mask `source_crop_window`
+uses) are painted #d9d9d9 on the page, so the renderer's black fill does not
+read as a scan edge; the figure renderer is unchanged.
+
+Qt's PDF engine does not write the overlay's Multiply blend mode (the overlay
+would be drawn opaque), so `_composite()` renders each view's image and
+overlay in an ARGB32 raster first. The writer works at 72 dpi (1 device unit =
+1 pt) with `LosslessImageRendering`, so each view is embedded once at its own
+pixel size, Flate-compressed RGB, never JPEG. Fonts use
+`QFont.PreferNoShaping`, so text copied or extracted from the PDF (hashes,
+times) matches what is shown.
 
 ## Operation logging
 
@@ -379,7 +527,8 @@ Pyblication. The contract is Pyblication's `docs/plugin-protocol.md`
   writes nothing.
 - Exports are on disk with their log entry before the export dialog reports
   success (every export handler logs, then `_save_project()`, then shows the
-  message); `tests/test_pyblication_ui.py` checks this for PNG, PDF and SVG.
+  message); `tests/test_pyblication_ui.py` checks this for PNG, PDF and SVG,
+  `tests/test_eps_export.py` for EPS.
 - **`open_project_send` / `open_project_live`** add `--export-to`, and
   `--preview-to`, `--link` and `--canvas` for the live link. `provenance` is
   accepted and ignored. `describe()["live_link"]` is 1; the plugin protocol

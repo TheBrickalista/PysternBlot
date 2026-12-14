@@ -15,19 +15,24 @@ from PySide6.QtCore import QRectF, Qt, QThreadPool, QTimer, QUrl
 
 import atexit
 import json
+import logging
 import re
 from pathlib import Path
 from importlib.resources import files
 from importlib.metadata import version as _pkg_version
 
 from ..migrations import UNRECOGNIZED, ProjectFormatTooNewError, unrecognized_canvas
-from ..storage import Workspace
+from ..storage import Workspace, crop_render_args, levels_clipping_counts
 from ..render import ROLE_KEY, ProvenancePixmapCache, build_panel, build_provenance_scene, default_legend_zone
 from ..canvas import describe as describe_canvas, mm_to_pt
 from ..journal_presets import publisher_widths
 from ..physical_scale import scale_warnings
 from ..image_utils import get_bit_depth, load_image_as_uint16
-from ..integrity import SATURATION_SOLID_PIXEL_THRESHOLD
+from ..integrity import (
+    SATURATION_SOLID_PIXEL_THRESHOLD,
+    levels_clipping_source_sentence,
+    levels_clipping_warns,
+)
 from .. import overlay_display
 from ..models import (
     Blot,
@@ -58,6 +63,49 @@ except Exception:
     from pysternblot import __version__ as _APP_VERSION
 
 
+_log = logging.getLogger(__name__)
+
+_CLIPPING_STYLE_OK = "color:#6b7280;"
+_CLIPPING_STYLE_WARN = "color:#b45309;font-weight:bold;"
+
+
+def _clip_pct(fraction: float) -> str:
+    if 0.0 < fraction < 0.001:
+        return "< 0.1 %"
+    return f"{fraction * 100:.1f} %"
+
+
+def levels_clipping_readout(clipping: dict | None) -> tuple[str, str, bool]:
+    """(text, tooltip, warns) for the levels-row readout. Factual: what the
+    displayed crop shows, and what the source held under those pixels."""
+    if not clipping or not clipping.get("total_pixels"):
+        return "", "", False
+    parts = []
+    for side in ("white", "black"):
+        solid = (" (solid)"
+                 if clipping[f"{side}_solid_count"] >= SATURATION_SOLID_PIXEL_THRESHOLD else "")
+        parts.append(f"{_clip_pct(clipping[f'{side}_fraction'])} {side}{solid}")
+    text = "Clipped: " + ", ".join(parts)
+    lines = [
+        f"Displayed crop: {clipping['total_pixels']:,} px"
+        + (f" ({clipping['out_of_source_count']:,} px outside the source not counted)"
+           if clipping.get("out_of_source_count") else ""),
+    ]
+    for side in ("white", "black"):
+        lines.append(
+            f"Pure {side}: {clipping[f'{side}_count']:,} px "
+            f"({_clip_pct(clipping[f'{side}_fraction'])}), "
+            f"{clipping[f'{side}_solid_count']:,} in solid regions")
+    if clipping.get("source_at_full_scale_count") is None:
+        lines.append("Source values under these pixels: not assessable (float source).")
+    else:
+        source = levels_clipping_source_sentence(clipping)
+        if source is not None:
+            lines.append(source)
+    lines.append("Display-only: not stored in the project.")
+    return text, "\n".join(lines), levels_clipping_warns(clipping)
+
+
 class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, QMainWindow):
     def __init__(self, workspace: Workspace):
         super().__init__()
@@ -73,6 +121,10 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.overlay_ladder_dialog = None
         self.overlay_ladder_assignment_table = None
         self._histogram_cache: dict = {}    # sha256 → (counts, edges, max_val)
+        # (blot.id, channel_index) → (CropRenderArgs, levels-clipping counts)
+        # of the last rendered crop preview. Display-only, never saved: the
+        # args are compared on read, so a stale entry is never shown.
+        self._levels_clipping_cache: dict = {}
         self._dragging_histogram: bool = False
         self._committing_histogram: bool = False
         self._drag_start_levels: dict | None = None
@@ -384,6 +436,17 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.final_refresh_btn.clicked.connect(lambda: self.refresh_previews())
         final_top.addWidget(self.final_refresh_btn)
 
+        # Figure reference: where this panel appears in the publication.
+        final_top.addWidget(QLabel("Figure"))
+        self.figure_reference_edit = QLineEdit()
+        self.figure_reference_edit.setPlaceholderText("e.g. Fig. 2B")
+        self.figure_reference_edit.setToolTip(
+            "Where this panel appears in the publication (e.g. Fig. 2B, Fig. S3A). "
+            "Shown in the integrity report.")
+        self.figure_reference_edit.setFixedWidth(90)
+        self.figure_reference_edit.editingFinished.connect(self._on_figure_reference_edited)
+        final_top.addWidget(self.figure_reference_edit)
+
         # Canvas: the panel's final printed size (canvas.py); "No canvas"
         # keeps the figure sized by its images, as before.
         self.canvas_btn = QPushButton("Canvas…")
@@ -411,6 +474,13 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.export_svg_btn.clicked.connect(self.export_final_svg)
         final_top.addWidget(self.export_svg_btn)
 
+        self.export_eps_btn = QPushButton("Export EPS")
+        self.export_eps_btn.setToolTip(
+            "Vector EPS for journals that require it: text converted to outlines "
+            "(to edit text, export PDF or SVG)")
+        self.export_eps_btn.clicked.connect(self.export_final_eps)
+        final_top.addWidget(self.export_eps_btn)
+
         self.export_integrity_btn = QPushButton("Export Integrity Report")
         self.export_integrity_btn.clicked.connect(self.export_integrity_report)
         final_top.addWidget(self.export_integrity_btn)
@@ -418,6 +488,14 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.export_detailed_integrity_btn = QPushButton("Export Detailed Report")
         self.export_detailed_integrity_btn.clicked.connect(self.export_detailed_integrity_report)
         final_top.addWidget(self.export_detailed_integrity_btn)
+
+        self.export_transparency_btn = QPushButton("Export Blot Transparency…")
+        self.export_transparency_btn.setToolTip(
+            "A PDF with the full, uncropped membrane of every blot and channel in the figure, "
+            "with molecular-weight markers (Journal of Cell Science \u201cBlot transparency\u201d), "
+            "and the integrity report it cites")
+        self.export_transparency_btn.clicked.connect(self.export_blot_transparency)
+        final_top.addWidget(self.export_transparency_btn)
 
         final_top.addStretch(1)
 
@@ -840,6 +918,12 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.white_value_edit.setValidator(QIntValidator(0, 65535))
         self.white_value_edit.editingFinished.connect(self._on_white_value_edited)
         row3.addWidget(self.white_value_edit)
+
+        row3.addSpacing(16)
+        # Live levels-clipping readout of the displayed crop (display-only).
+        self.levels_clipping_lbl = QLabel("")
+        self.levels_clipping_lbl.setStyleSheet(_CLIPPING_STYLE_OK)
+        row3.addWidget(self.levels_clipping_lbl)
 
         row3.addStretch(1)
         display_body_l.addLayout(row3)
@@ -1570,9 +1654,11 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
 
         self._populate_prov_blot_combo()
         self._update_prov_label()
+        self._sync_figure_reference_edit()
         blot = self._get_active_blot()
         if not blot:
             self._sync_overlay_display_controls(None)
+            self._update_levels_clipping_readout()
             return
 
         self._rebuild_nir_channel_selector(blot)
@@ -1673,6 +1759,8 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         except Exception as e:
             print(f"[histogram] failed: {e}")
             self.levels_histogram.clear()
+
+        self._update_levels_clipping_readout()
 
         # Overlay settings remain on blot.display (ECL-only concept)
         overlay_vis = getattr(blot.display, "overlay_visible", True)
@@ -2630,11 +2718,57 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
             for idx in channel_indices:
                 try:
                     self.workspace.ensure_blot_crop_preview(
-                        blot, project.panel, channel_index=idx, project=project
+                        blot, project.panel, channel_index=idx, project=project,
+                        on_render=self._levels_clipping_recorder(blot.id, idx),
                     )
                 except Exception as e:
                     suffix = f" ch{idx}" if idx >= 0 else ""
                     print(f"[preview] failed for {getattr(blot, 'id', '?')}{suffix}: {e}")
+
+    def _levels_clipping_recorder(self, blot_id: str, idx: int):
+        """on_render callback for ensure_blot_crop_preview: measure the
+        levels clipping of the crop just rendered and cache it (display-only)."""
+        def record(args, img, cropped):
+            bit_depth = get_bit_depth(self.workspace.asset_original_file(args.sha256))
+            self._levels_clipping_cache[(blot_id, idx)] = (
+                args, levels_clipping_counts(img, bit_depth, args, rendered=cropped))
+        return record
+
+    def _active_levels_clipping(self):
+        """Levels-clipping counts of the active blot's (or NIR channel's)
+        displayed crop: from the last preview render when its arguments still
+        match, otherwise computed now. None if there is nothing to show."""
+        blot = self._get_active_blot()
+        if blot is None or not self.current_project:
+            return None
+        project = self.current_project
+        ch = self._active_channel(blot) if blot.is_nir() else None
+        if blot.is_nir() and ch is None:
+            return None
+        args = crop_render_args(blot, project.panel, project=project, channel=ch)
+        key = (blot.id, ch.channel_index if ch is not None else -1)
+        cached = self._levels_clipping_cache.get(key)
+        if cached is not None and cached[0] == args:
+            return cached[1]
+        path = self.workspace.asset_original_file(args.sha256)
+        clipping = levels_clipping_counts(load_image_as_uint16(path), get_bit_depth(path), args)
+        self._levels_clipping_cache[key] = (args, clipping)
+        return clipping
+
+    def _update_levels_clipping_readout(self) -> None:
+        """Refresh the "Clipped: ..." readout next to the levels controls.
+        Display-only: no project change, no log entry, no save. Not updated
+        during a histogram-handle drag (the preview is not re-rendered then);
+        it follows on commit."""
+        try:
+            clipping = self._active_levels_clipping()
+        except Exception:
+            _log.exception("Levels clipping readout failed; the readout is left blank.")
+            clipping = None
+        text, tooltip, warns = levels_clipping_readout(clipping)
+        self.levels_clipping_lbl.setText(text)
+        self.levels_clipping_lbl.setToolTip(tooltip)
+        self.levels_clipping_lbl.setStyleSheet(_CLIPPING_STYLE_WARN if warns else _CLIPPING_STYLE_OK)
 
     def _update_scale_warnings(self) -> None:
         """Show physical-scale warnings (mixed known/unknown pixel size,
@@ -3512,6 +3646,48 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self._save_project()
         self._populate_prov_blot_combo()
         self._refresh_final_only(fit=True)
+
+    @staticmethod
+    def _normalize_figure_reference(text) -> str | None:
+        """Free text, trimmed; empty means not set (None)."""
+        text = (text or "").strip()
+        return text or None
+
+    def _sync_figure_reference_edit(self) -> None:
+        value = self.current_project.panel.figure_reference if self.current_project else None
+        self.figure_reference_edit.blockSignals(True)
+        self.figure_reference_edit.setText(value or "")
+        self.figure_reference_edit.blockSignals(False)
+
+    def set_figure_reference(self, text) -> bool:
+        """Set panel.figure_reference through one logged
+        figure_reference_changed entry (old -> new), then save. Every place
+        that changes it goes through here (the Figure tab field; the blot
+        transparency export dialog). Returns True if the value changed.
+        Refused, after saying so, on a read-only project."""
+        if not self.current_project:
+            return False
+        new = self._normalize_figure_reference(text)
+        old = self.current_project.panel.figure_reference
+        if new == old:
+            return False
+        if self._refuse_if_read_only("change the figure reference"):
+            return False
+        self.current_project.panel.figure_reference = new
+        self.log_operation(
+            "figure_reference_changed",
+            target_type="project",
+            target_id=self.current_project.project.id,
+            field="panel.figure_reference",
+            old_value=old,
+            new_value=new,
+        )
+        self._save_project()
+        return True
+
+    def _on_figure_reference_edited(self) -> None:
+        self.set_figure_reference(self.figure_reference_edit.text())
+        self._sync_figure_reference_edit()      # trimmed, or reverted if refused
 
     def _on_border_toggled(self, checked: bool):
         if not self.current_project:

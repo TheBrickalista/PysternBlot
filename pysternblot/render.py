@@ -25,7 +25,7 @@ from .canvas import (
     page_size_pt,
     pt_to_mm,
 )
-from .models import BlotChannel, Canvas, Crop, MarkerBand, Project, LegendRow, LegendZone
+from .models import BlotChannel, Canvas, Crop, DisplaySettings, MarkerBand, Project, LegendRow, LegendZone
 from .ui.crop_rect_item import CropRectItem
 from . import overlay_display
 from .physical_scale import blot_display_scale, native_crop_size, template_size_from_native
@@ -1243,6 +1243,7 @@ def build_provenance_scene(
     pixmap_cache: Optional[ProvenancePixmapCache] = None,
     on_crop_press=None,
     on_legend_zone_press=None,
+    display_override: DisplaySettings | None = None,
 ) -> QGraphicsScene:
     """
     Provenance view = full original blot + optional membrane overlay + interactive crop rectangle.
@@ -1263,6 +1264,12 @@ def build_provenance_scene(
     on_crop_press(blot) / on_legend_zone_press(blot) fire on mouse press on
     the crop / legend zone rectangle, before it moves, so the caller can
     record the value before the interaction (the log's old_value).
+
+    display_override, if given, replaces the image's display (the blot's,
+    or the selected NIR channel's): levels, gamma, invert, rotation and
+    flips. The membrane overlay keeps its own settings (blot.display). The
+    project is never changed and nothing is logged (the blot transparency
+    export's "as acquired" view). None: as before.
     """
     scene = QGraphicsScene()
     s = project.panel.style
@@ -1294,6 +1301,8 @@ def build_provenance_scene(
     else:
         sha256, display = blot.asset_sha256, blot.display
         active_index = nir_channel_index
+    if display_override is not None:
+        display = display_override
 
     rotation_deg = float(getattr(display, "rotation_deg", 0.0) or 0.0)
     black = int(getattr(display, "levels_black", 0))
@@ -1318,7 +1327,8 @@ def build_provenance_scene(
     if pm.isNull():
         return _message(
             "Could not load blot image from workspace assets.\n"
-            "Try importing a PNG/JPG first; TIFF 16-bit may require a different loader."
+            "The stored source image may be missing or unreadable; "
+            "check the integrity report."
         )
 
     # Full blot image

@@ -122,7 +122,14 @@ support quantification.
   8-bit badge appears on the blot, the bit depth is recorded in the integrity
   report, and a warning fires at export so the limitation can be disclosed.
 - **JPEG is refused** outright — lossy compression permanently alters pixel
-  values and is incompatible with quantitative work.
+  values and is incompatible with quantitative work. This includes a TIFF
+  whose pixels are JPEG-compressed inside the TIFF container.
+
+A JPEG-coded source can still be present in a project created before JPEG was
+refused (1.0.0–1.0.2), or in one imported from a `.pbarchive`. The integrity
+report flags it: every stored source, NIR channel source and membrane overlay
+that is JPEG-coded is named, with a warning that its intensities carry
+compression losses and that it is unsuitable for quantification.
 
 ## The gamma flag
 
@@ -162,20 +169,37 @@ note, not flagged.
 Saturation is assessed on the **source array exactly as imported** — before
 any levels, gamma, rotation, or flip — because saturation is a property of the
 acquisition, not of how it is currently displayed. The integrity report shows
-two results for each blot:
+two results for each blot, and for each NIR channel (each channel has its own
+source file and, optionally, its own crop):
 
 - **Whole image** — the fixed assessment recorded at import. This does not
   change as the project is edited.
 - **Crop region** — recomputed live from the current crop rectangle each time
   a report is generated, since only the cropped region actually reaches the
   published figure, and re-cropping can move saturated pixels in or out of
-  frame.
+  frame. The region is the one the figure shows: the source pixels under the
+  displayed crop, after rotation and flips. Corners of a rotated crop that
+  fall outside the source image are not counted.
 
 A blot whose only saturated region sits outside the current crop shows a
 whole-image warning but a clean crop region — an honest reflection of what is
 actually in the figure, not just what is in the source file. As with every
 other integrity check in Pystern Blot, saturation is reported for the
 researcher's judgement; it never blocks import or export.
+
+### Levels clipping
+
+Saturation describes the acquisition; levels describe the display. The
+integrity report also gives, for each ECL blot and each NIR channel, how much
+of the **displayed** crop is pure white and pure black after levels, gamma
+and invert, how much of each is solid (the same erosion as above), and how
+many of those clipped pixels were already at full scale or at zero in the
+source. That last split matters for inverted NIR channels: a source
+background of zeros displays as pure white even at the default levels. Solid
+clipping on either side is flagged, in neutral terms. Some journals, such as
+Journal of Cell Science, do not accept high-contrast blot images. The same
+figures appear live next to the levels controls ("Clipped: …"), amber when
+the rule fires. They are display-only and change nothing in the project.
 
 ## Integrity as a consequence, not a feature
 

@@ -8,6 +8,7 @@ in the preview area below the controls.
 
 | Control | Function |
 |---|---|
+| **Figure** | Where this panel appears in the publication, e.g. *Fig. 2B* or *Fig. S3A*; shown in the integrity report. Each change is recorded in the project's log |
 | **Outline** | Toggles a border around each panel |
 | **Width** | Sets the outline width (1–10; with a canvas, 0.5 pt per step) |
 | **Refresh** | Regenerates the figure preview after changes |
@@ -86,8 +87,8 @@ With a canvas:
   page or the journal's maximum height, when it is wider than the page, when
   the labels alone do not fit it, when a text size is outside the journal's
   range, or when a line is thinner than its minimum;
-- **Export PDF**, **Export SVG** and **Keep this version** produce a page of
-  exactly the panel's size; **Export PNG** renders it at the journal's dpi
+- **Export PDF**, **Export SVG**, **Export EPS** and **Keep this version**
+  produce a page of exactly the panel's size; **Export PNG** renders it at the journal's dpi
   (300 dpi for a custom page). Each export records the page, the panel, the
   effective resolution of every image and the active warnings; the integrity
   reports list them.
@@ -106,13 +107,43 @@ canvas: they stay in image pixels.
 | **Export PNG** | Raster image — suitable for presentations and preprints |
 | **Export PDF** | Vector output — ready for submission |
 | **Export SVG** | Fully editable vector — open in Inkscape or Illustrator for final layout |
+| **Export EPS** | Vector EPS for journals that require it (e.g. JCB, PLOS). Same page and images as the PDF; text is converted to outlines, so no fonts are needed. To edit text, use the PDF or SVG export |
 
 ## Integrity exports
 
 | Button | Output |
 |---|---|
-| **Export Integrity Report** | A provenance record covering SHA-256 hashes, crop coordinates, display levels, the operation log, and bit-depth flags |
+| **Export Integrity Report** | A provenance record covering SHA-256 hashes, crop coordinates, display levels (per channel for NIR blots), the operation log, and bit-depth and lossy-source flags |
 | **Export Detailed Report** | An extended report with full per-operation detail |
+| **Export Blot Transparency…** | A PDF of the full, uncropped membranes, with the integrity report it cites (see below) |
+
+### Blot transparency PDF
+
+**Export Blot Transparency…** prepares the full, uncropped blots that the
+Journal of Cell Science asks for under "Blot transparency", and that Nature
+and PLOS ask for as raw images. Choose the figure reference (for example
+*Fig. 2B*; it is the same value as the **Figure** field, and a change is
+recorded in the project's log), a folder, and whether to also export the
+byte-exact source files. The export writes:
+
+- `<project>_blot_transparency_report.json` and `.html`: the integrity
+  report;
+- `<project>_blot_transparency.pdf`: a cover page, then one page per blot row
+  of the figure (each included ECL blot, each included NIR channel).
+
+Each page shows the membrane as it appears in the figure, with its
+molecular-weight markers and the region used in the figure outlined in red.
+When the levels are not the defaults, or the blot is rotated or flipped, a
+second view shows the full source as acquired: original orientation, linear
+levels. The region used in the figure is outlined there too, tilted or
+mirrored as needed. Below the views, the page lists the source file and its
+SHA-256, the crop, rotation, flips, levels, crop-region saturation and
+levels clipping, taken from the report. The cover page cites the report's
+SHA-256 and lists any blot or channel that is not in the figure. Images are
+embedded at full resolution without compression loss.
+
+Blots and channels excluded from the final figure get no page. Files that
+already exist in the folder are replaced only after you confirm.
 
 See [Provenance and integrity](../concepts/provenance.md) for what these reports
 contain and why, and the [About tab](about.md) for version and citation

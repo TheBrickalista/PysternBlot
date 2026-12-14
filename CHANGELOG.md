@@ -8,13 +8,126 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Integrity report: one record per NIR channel.** The report used to
+  describe an NIR blot through its first channel only. Each NIR blot now
+  lists every channel: its own source file and SHA-256, wavelength, filter,
+  fluorophore, antibody and protein label, the crop it actually uses (its own,
+  or the blot's when it has none, marked as a fallback), its levels, gamma,
+  invert, rotation and flips, and crop-region saturation computed on that
+  channel's own image and crop. The HTML report shows one row per channel
+  under its blot.
+- **Integrity report: JPEG-coded sources are flagged.** A project created
+  before JPEG was refused (1.0.0–1.0.2), or imported from a `.pbarchive`, can
+  hold a JPEG file or a TIFF with JPEG-compressed pixels. The report now names
+  any such source (blot, NIR channel or membrane overlay) and warns that its
+  intensities carry compression losses and that it is unsuitable for
+  quantification; the HTML report shows the warning in red under that blot or
+  channel.
+- **Integrity report: flips, modality, display name and antibody.** Each
+  blot record now also gives its horizontal and vertical flip, its modality
+  (ECL or NIR fluorescence), its display name and its antibody. In the HTML
+  report a flip is shown next to the rotation when one is set.
+- **Levels clipping in the integrity report and next to the levels
+  controls.** For each ECL blot and NIR channel, the report gives how much of
+  the displayed crop is pure white and pure black after levels, gamma and
+  invert, how much of it forms solid regions, and how many of those pixels
+  were already at full scale or at zero in the source. The HTML report shows
+  this in the Levels cell, amber when solid clipping is present. The same figures appear
+  live beside the white-point control, e.g. "Clipped: 3.1 % white (solid),
+  0.0 % black", amber when solid clipping is present, with the details in its
+  tooltip. The readout is display-only: it changes nothing in the project and
+  adds nothing to the log.
+- **Figure reference.** A project's panel can now record where it appears
+  in the publication (e.g. "Fig. 2B"), in the new **Figure** field of the
+  Figure tab. Each change is recorded in the project's log, and the
+  integrity report includes it. Projects without one open as before.
+- **Blot transparency PDF.** **Export Blot Transparency…** in the Figure tab
+  writes, in one step, a PDF for the Journal of Cell Science "Blot
+  transparency" requirement (also usable for Nature's and PLOS's raw-image
+  requirements) and the integrity report it cites (JSON and HTML). The PDF
+  has a cover page (figure reference, project, version, date, the report's
+  SHA-256, the list of pages, and any blot or channel not in the figure)
+  and one page per blot row of the figure: the full, uncropped membrane as
+  shown in the figure, with its molecular-weight markers and the region used
+  in the figure outlined in red, and, when the levels are not the defaults or
+  the blot is rotated or flipped, a second "as acquired" view of the full
+  source in its original orientation with linear levels. On a rotated
+  blot, the parts of the frame outside the source image are shown in light
+  grey on these pages (not in the figure). Each page lists the
+  source file and its SHA-256, the crop, rotation, flips, levels, crop-region
+  saturation and levels clipping, taken from the report. Images are embedded
+  without compression loss. The dialog can also export the byte-exact source
+  files. Every file written is recorded in the project's log with its
+  SHA-256.
+- **Export EPS.** A new **Export EPS** button, next to Export SVG, writes the
+  final figure as Encapsulated PostScript for journals that require EPS (for
+  example JCB or PLOS). The page is the same as the PDF's (the exact panel on
+  a canvas), images are embedded without compression loss at their own pixel
+  size, with the same 8-bit pixels as the PDF, and text is converted to
+  outlines: no fonts are embedded or needed. To edit text later, use the PDF
+  or SVG export. A figure that uses something EPS cannot represent (such as
+  transparency) is refused with a message rather than exported differently.
+  The export is recorded in the project's log with its SHA-256 and listed in
+  the integrity reports.
+
+### Changed
+- **"No saturation" says what was measured.** Where the integrity report
+  said "None." for a source or crop region without saturated pixels, it now
+  says e.g. "none (max 11,429 of 65,535)": the highest value found and the
+  full scale. Every other saturation message is unchanged.
+- **Integrity report schema v4.** The reports are now
+  `pysternblot.integrity_report.v4` and
+  `pysternblot.detailed_integrity_report.v4`. Every v3 field is kept with the
+  same meaning and value; v4 only adds fields.
+
 ### Fixed
+- **Integrity reports exported from the Figure tab are recorded with their
+  SHA-256.** **Export Integrity Report** and **Export Detailed Report** now
+  record each JSON and HTML file they write in the project's log with its
+  SHA-256, as every other export does, then save the project. The next
+  integrity report lists these files and shows whether each is still as
+  written or has been changed since. Reports exported by earlier versions
+  were recorded without a hash; they still do not appear among the exports.
+- **Crop-region saturation follows rotation and flips.** The integrity
+  report computed crop-region saturation on the unrotated, unflipped source
+  rectangle at the crop's position, so for a rotated or flipped blot or NIR
+  channel it described pixels that are not in the figure. It now reads the
+  source pixels the figure actually shows, and leaves out the corners of a
+  rotated crop that fall outside the image. Integrity reports generated with
+  1.2.0 to 1.4.0 for rotated or flipped blots or NIR channels described a
+  different region from the one shown; regenerate them to get the correct values.
 - **Readable in dark mode.** With the system in dark mode (macOS, Windows,
   or automatic light/dark switching), parts of the interface showed white
   text on white (Preferences, the Display panel of Original Image, the
   Overlay ladder bar) or dark text on a dark window (Home). PysternBlot now
   always uses its light appearance, title bar included, whatever the system
   setting.
+- **JPEG hidden inside a TIFF is now refused at import.** A TIFF whose
+  pixels are JPEG-compressed (Compression 6, 7 or 34892) carries the same
+  losses as a JPEG file but used to pass the import check. Importing a blot,
+  a NIR channel file or a membrane now refuses it, and the message names what
+  was found and asks for an uncompressed (or LZW/Deflate) TIFF re-exported
+  from the scanner software. Reduced-resolution pyramid levels that
+  PysternBlot never reads (as in LI-COR Image Studio exports) do not trigger
+  the refusal.
+- **Clearer message when a stored image cannot be loaded.** The provenance
+  view no longer suggests importing a PNG/JPG (JPEG is not accepted); it says
+  the stored source image may be missing or unreadable and points to the
+  integrity report.
+- **The `.pbarchive` documentation** no longer says an archive contains the
+  integrity report: it holds a manifest, the projects and the source images.
+
+### Security
+- **The HTML integrity report escapes every value and forbids scripts.**
+  Labels, names, ids, operation-log entries and acquisition metadata can come
+  from an imported `.pbarchive` or from the tags of a source file, and some
+  were written into the HTML report as markup: a crafted archive or file could
+  make the report run script when opened in a browser. Every value is now
+  shown as text, and the report carries a Content-Security-Policy that blocks
+  all scripts and external loads. The report also no longer fails on
+  malformed acquisition metadata from an imported archive: an unexpected
+  value is shown as text.
 
 ---
 

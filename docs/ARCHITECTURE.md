@@ -349,6 +349,44 @@ re-hashed against the file now at its path and given a status (`ok`,
 `exports_summary` counts them, and the HTML report lists them in an "Exported
 files" table.
 
+### Blot transparency PDF (`transparency.py`)
+
+`write_blot_transparency_pdf()` writes a cover page and one page per figure
+row (`render._render_rows`: included ECL blots, included NIR channels, in
+`layout.order`). Every printed value comes from the integrity report passed
+in (`figure_rows()` pairs each row with its blot or channel record, channels
+by position); `excluded_items()` names what has no row. The export
+(`_ExportMixin.export_blot_transparency`, dialog `ui/transparency_dialog.py`)
+logs a changed figure reference through `set_figure_reference()`, saves,
+writes the report JSON and HTML, then the PDF citing the JSON's SHA-256, then
+optionally the included rows' sources (`_export_source_rows`, shared with
+**Export All Source Files**). Each file gets `export_generated` with its hash
+(formats `integrity_report_json`, `integrity_report_html`,
+`blot_transparency_pdf`), then a save.
+
+Each page shows the figure view (`build_provenance_scene` as the app shows
+it) and, when `RowDisplay.needs_as_acquired` (levels not 0..full scale with
+γ 1, or a rotation or flip), an "as acquired" view: the same scene built with
+`display_override=as_acquired_display(...)` (linear levels, no rotation, no
+flips, the figure's invert; the overlay's own settings unchanged). Its
+outline is the displayed crop window mapped back to source coordinates by
+`image_utils.crop_window_source_corners()`, which uses `_rotation_window`'s
+matrix, the transform `source_crop_window` uses. Markers come from
+`render._figure_marker_bands` (the figure's own filter) and are drawn on the
+figure view, and on the as-acquired view only when its orientation is the
+figure's. On the figure view, pixels outside the source
+(`image_utils.displayed_source_mask`, the validity mask `source_crop_window`
+uses) are painted #d9d9d9 on the page, so the renderer's black fill does not
+read as a scan edge; the figure renderer is unchanged.
+
+Qt's PDF engine does not write the overlay's Multiply blend mode (the overlay
+would be drawn opaque), so `_composite()` renders each view's image and
+overlay in an ARGB32 raster first. The writer works at 72 dpi (1 device unit =
+1 pt) with `LosslessImageRendering`, so each view is embedded once at its own
+pixel size, Flate-compressed RGB, never JPEG. Fonts use
+`QFont.PreferNoShaping`, so text copied or extracted from the PDF (hashes,
+times) matches what is shown.
+
 ## Operation logging
 
 Every mutation that should appear in an integrity report calls

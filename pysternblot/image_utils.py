@@ -526,6 +526,73 @@ def _rotation_window(
     return _RotationWindow(x, y, w, h, rx, ry, tuple(m))
 
 
+def crop_window_source_corners(
+    iw: int,
+    ih: int,
+    rotation_deg: float,
+    flip_h: bool,
+    flip_v: bool,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+) -> list[tuple[float, float]]:
+    """
+    The four corners of the displayed crop window (the renderer's rotate
+    (expand=False) -> flip -> crop, these exact arguments), mapped back to
+    continuous SOURCE coordinates through the same transform as
+    source_crop_window (_rotation_window's matrix): the region shown in the
+    figure, as a quadrilateral on the unrotated, unflipped source.
+
+    Order: the displayed window's top-left, top-right, bottom-right,
+    bottom-left. Corners are pixel edges, not centres. A corner may lie
+    outside [0, iw] x [0, ih] where the rotated window leaves the source.
+    """
+    rw = _rotation_window(iw, ih, rotation_deg, flip_h, flip_v, x, y, w, h)
+    a, b, c, d, e, f = rw.matrix
+    corners = []
+    for X, Y in ((rw.x, rw.y), (rw.x + rw.w, rw.y),
+                 (rw.x + rw.w, rw.y + rw.h), (rw.x, rw.y + rw.h)):
+        # Displayed (flipped) frame -> rotated, unflipped frame: a flip
+        # mirrors edge coordinates about the image size.
+        rx = iw - X if flip_h else X
+        ry = ih - Y if flip_v else Y
+        corners.append((a * rx + b * ry + c, d * rx + e * ry + f))
+    return corners
+
+
+def _window_source_points(
+    iw: int, ih: int, rotation_deg: float, flip_h: bool, flip_v: bool,
+    x: int, y: int, w: int, h: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(sx, sy, valid) for the pixel centres of the displayed window, before
+    the flips are applied (the rotated, unflipped frame): the source point
+    each maps to through _rotation_window's matrix, and whether it lies in
+    the source (where it does not, Pillow fills the pixel with 0)."""
+    win = _rotation_window(iw, ih, rotation_deg, flip_h, flip_v, x, y, w, h)
+    a, b, c, d, e, f = win.matrix
+    px = np.arange(win.w, dtype=np.float64)[None, :] + (win.rx + 0.5)
+    py = np.arange(win.h, dtype=np.float64)[:, None] + (win.ry + 0.5)
+    sx = a * px + b * py + c
+    sy = d * px + e * py + f
+    valid = (sx >= 0.0) & (sx < iw) & (sy >= 0.0) & (sy < ih)
+    return sx, sy, valid
+
+
+def displayed_source_mask(
+    iw: int, ih: int, rotation_deg: float, flip_h: bool, flip_v: bool,
+) -> np.ndarray:
+    """(ih, iw) bool: True where the full displayed frame (rotate with
+    expand=False, then flip) shows a source pixel, False where it shows
+    Pillow's out-of-source fill. The same mapping as source_crop_window."""
+    _sx, _sy, valid = _window_source_points(iw, ih, rotation_deg, flip_h, flip_v, 0, 0, iw, ih)
+    if flip_h:
+        valid = valid[:, ::-1]
+    if flip_v:
+        valid = valid[::-1]
+    return np.ascontiguousarray(valid)
+
+
 def source_crop_window(
     img: np.ndarray,
     rotation_deg: float,
@@ -561,16 +628,7 @@ def source_crop_window(
     the two; this helper returns one of them (the floor).
     """
     ih, iw = img.shape[:2]
-    win = _rotation_window(iw, ih, rotation_deg, flip_h, flip_v, x, y, w, h)
-    a, b, c, d, e, f = win.matrix
-
-    # Pixel centres of the window, in the rotated full-image frame.
-    px = np.arange(win.w, dtype=np.float64)[None, :] + (win.rx + 0.5)
-    py = np.arange(win.h, dtype=np.float64)[:, None] + (win.ry + 0.5)
-    sx = a * px + b * py + c
-    sy = d * px + e * py + f
-
-    valid = (sx >= 0.0) & (sx < iw) & (sy >= 0.0) & (sy < ih)
+    sx, sy, valid = _window_source_points(iw, ih, rotation_deg, flip_h, flip_v, x, y, w, h)
     xi = np.clip(np.floor(sx), 0, iw - 1).astype(np.intp)
     yi = np.clip(np.floor(sy), 0, ih - 1).astype(np.intp)
     values = np.where(valid, img[yi, xi], 0).astype(img.dtype, copy=False)

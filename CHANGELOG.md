@@ -42,8 +42,30 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   in the publication (e.g. "Fig. 2B"), in the new **Figure** field of the
   Figure tab. Each change is recorded in the project's log, and the
   integrity report includes it. Projects without one open as before.
+- **Blot transparency PDF.** **Export Blot Transparency…** in the Figure tab
+  writes, in one step, a PDF for the Journal of Cell Science "Blot
+  transparency" requirement (also usable for Nature's and PLOS's raw-image
+  requirements) and the integrity report it cites (JSON and HTML). The PDF
+  has a cover page (figure reference, project, version, date, the report's
+  SHA-256, the list of pages, and any blot or channel not in the figure)
+  and one page per blot row of the figure: the full, uncropped membrane as
+  shown in the figure, with its molecular-weight markers and the region used
+  in the figure outlined in red, and, when the levels are not the defaults or
+  the blot is rotated or flipped, a second "as acquired" view of the full
+  source in its original orientation with linear levels. On a rotated
+  blot, the parts of the frame outside the source image are shown in light
+  grey on these pages (not in the figure). Each page lists the
+  source file and its SHA-256, the crop, rotation, flips, levels, crop-region
+  saturation and levels clipping, taken from the report. Images are embedded
+  without compression loss. The dialog can also export the byte-exact source
+  files. Every file written is recorded in the project's log with its
+  SHA-256.
 
 ### Changed
+- **"No saturation" says what was measured.** Where the integrity report
+  said "None." for a source or crop region without saturated pixels, it now
+  says e.g. "none (max 11,429 of 65,535)": the highest value found and the
+  full scale. Every other saturation message is unchanged.
 - **Integrity report schema v4.** The reports are now
   `pysternblot.integrity_report.v4` and
   `pysternblot.detailed_integrity_report.v4`. Every v3 field is kept with the

@@ -35,8 +35,8 @@ from test_source_export import _minimal_ladder, _minimal_project, _write_asset
 
 from pysternblot.image_utils import (
     compute_saturation_stats,
-    crop_uint16,
     load_image_as_uint16,
+    source_crop_window,
 )
 from pysternblot.integrity import (
     DETAILED_REPORT_SCHEMA,
@@ -109,10 +109,15 @@ def _project(blots, assets):
     return project
 
 
-def _expected_crop_saturation(ws: Workspace, sha: str, x: float, y: float) -> dict:
+def _expected_crop_saturation(ws: Workspace, sha: str, x: float, y: float,
+                              rotation_deg: float = 0.0, flip_h: bool = False,
+                              flip_v: bool = False) -> dict:
+    """The source pixels under the DISPLAYED crop (rotation and flips
+    applied), out-of-source fill excluded."""
     arr = load_image_as_uint16(ws.asset_original_file(sha))
-    cropped = crop_uint16(arr, round(x), round(y), int(TEMPLATE_W), int(TEMPLATE_H))
-    return compute_saturation_stats(cropped, 16).model_dump()
+    values, valid = source_crop_window(arr, rotation_deg, flip_h, flip_v,
+                                       round(x), round(y), int(TEMPLATE_W), int(TEMPLATE_H))
+    return compute_saturation_stats(values, 16, valid=valid).model_dump()
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +213,7 @@ class TestNirChannels:
 
         # Crop-region saturation: that channel's source, that channel's crop.
         assert ch0["source_image"]["saturation_crop_region"] == \
-            _expected_crop_saturation(ws, shas[0], *CH0_CROP)
+            _expected_crop_saturation(ws, shas[0], *CH0_CROP, 90.0, True)
         assert ch1["source_image"]["saturation_crop_region"] == \
             _expected_crop_saturation(ws, shas[1], *BLOT_CROP)
 
@@ -216,15 +221,23 @@ class TestNirChannels:
         assert "Nonlinear gamma on NIR channel(s): ch0 (γ=1.40)" in record["gamma_warning"]
 
     def test_crop_saturation_follows_each_channels_own_source_and_crop(self, tmp_path):
-        """A solid saturated block inside channel 0's own crop, on channel
-        0's source only: channel 0 warns, channel 1 (other source, fallback
-        crop) stays clean -- and would not, were it read through ch0's crop."""
+        """A solid saturated block inside channel 0's own DISPLAYED crop (90°,
+        flipped horizontally), on both sources: channel 0 warns, channel 1
+        (other source, fallback crop, no rotation) stays clean -- and would
+        not, were it read through ch0's crop."""
         ws = _workspace(tmp_path)
         a = np.full((1200, 900), 1000, dtype=np.uint16)
         b = np.full((1200, 900), 1000, dtype=np.uint16)
-        x0, y0 = int(CH0_CROP[0]), int(CH0_CROP[1])
-        a[y0 + 20:y0 + 40, x0 + 20:x0 + 40] = 65535
-        b[y0 + 20:y0 + 40, x0 + 20:x0 + 40] = 65535   # outside ch1's fallback crop
+        # Source positions of displayed crop pixels (20..40, 20..40) of ch0.
+        index = np.arange(a.size, dtype=np.int64).reshape(a.shape)
+        under, valid = source_crop_window(index, 90.0, True, False, int(CH0_CROP[0]),
+                                          int(CH0_CROP[1]), int(TEMPLATE_W), int(TEMPLATE_H))
+        assert valid[20:40, 20:40].all()
+        block = np.unravel_index(under[20:40, 20:40].ravel(), a.shape)
+        a[block] = 65535
+        b[block] = 65535
+        bx, by = int(BLOT_CROP[0]), int(BLOT_CROP[1])  # ch1's fallback crop, unrotated
+        assert (b[by:by + int(TEMPLATE_H), bx:bx + int(TEMPLATE_W)] != 65535).all()
         project, _ = _nir_project(ws, (_tiff_bytes(a), _tiff_bytes(b)))
 
         ch0, ch1 = build_integrity_report(project, ws)["blots"][0]["channels"]
@@ -249,8 +262,9 @@ class TestNirChannels:
         assert "x=100.0, y=300.0, w=200, h=150</td>" in html
         assert "x=500.0, y=900.0, w=200, h=150 (fallback: blot crop)</td>" in html
         assert "<td>90.0; flip: horizontal</td>" in html
-        assert "<td>800–30000, γ=1.4</td>" in html
-        assert "<td>200–12000, γ=1.0</td>" in html
+        # Levels cell: the levels, then the channel's levels-clipping line.
+        assert ">800–30000, γ=1.4<br>Levels clipping: white " in html
+        assert ">200–12000, γ=1.0<br>Levels clipping: white " in html
         assert "Crop region:" in html
 
     def test_detailed_report_carries_the_same_records(self, tmp_path):
@@ -304,6 +318,7 @@ class TestEcl:
         ops = dict(record["operations"])
         assert ops.pop("flip_horizontal") is False      # v4 additions
         assert ops.pop("flip_vertical") is False
+        assert ops.pop("levels_clipping")["warning"] is None
         assert ops == {
             "crop": {"x": 5.0, "y": 6.0, "w": TEMPLATE_W, "h": TEMPLATE_H,
                      "mode": "absolute", "ladder_anchor": None},
@@ -325,7 +340,8 @@ class TestEcl:
         }
         assert src["sha256"] == src["stored_original_sha256_check"] == sha
         assert (src["bit_depth"], src["width_px"], src["height_px"]) == (16, 400, 300)
-        assert src["saturation_crop_region"] == _expected_crop_saturation(ws, sha, 5.0, 6.0)
+        assert src["saturation_crop_region"] == \
+            _expected_crop_saturation(ws, sha, 5.0, 6.0, 90.0)
 
     def test_unflipped_rotation_cell_unchanged(self, tmp_path):
         ws = _workspace(tmp_path)

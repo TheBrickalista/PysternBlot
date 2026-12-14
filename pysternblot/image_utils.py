@@ -7,7 +7,7 @@ import math
 import re
 import struct
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import numpy as np
 import tifffile
@@ -473,6 +473,115 @@ _ROTATE_FAST_PATH_ANGLES = (0.0, 90.0, 180.0, 270.0)
 _BICUBIC_PAD = 4
 
 
+class _RotationWindow(NamedTuple):
+    """The displayed crop window and Pillow's destination->source matrix."""
+    x: int          # window, clamped exactly like crop_uint16 (displayed frame)
+    y: int
+    w: int
+    h: int
+    rx: int         # the same window in the rotated, unflipped frame
+    ry: int
+    matrix: tuple[float, float, float, float, float, float]   # (a, b, c, d, e, f)
+
+
+def _rotation_window(
+    iw: int, ih: int, rotation_deg: float, flip_h: bool, flip_v: bool,
+    x: int, y: int, w: int, h: int,
+) -> _RotationWindow:
+    """
+    Geometry of the renderer's rotate (expand=False) -> flip -> crop for an
+    iw x ih image: the clamped window, its position before the flips, and
+    the destination->source affine matrix Pillow uses for the rotation.
+    (a, b, c, d, e, f) maps a destination point (X, Y) of the rotated full
+    image to source (a*X + b*Y + c, d*X + e*Y + f).
+    """
+    # Clamp exactly like crop_uint16 (expand=False keeps the image size).
+    x = max(0, min(int(x), max(0, iw - 1)))
+    y = max(0, min(int(y), max(0, ih - 1)))
+    w = max(1, min(int(w), iw - x))
+    h = max(1, min(int(h), ih - y))
+
+    # The same window in the rotated, unflipped frame.
+    rx = iw - x - w if flip_h else x
+    ry = ih - y - h if flip_v else y
+
+    # Destination->source affine matrix, built exactly as Pillow 13.0.0's
+    # Image.rotate builds it for expand=False, center=None, translate=None
+    # (checked against the installed source: angle % 360, -radians,
+    # round(..., 15), centre (w/2, h/2), post_trans (0, 0)).
+    angle = -math.radians(float(rotation_deg) % 360.0)
+    m = [
+        round(math.cos(angle), 15),
+        round(math.sin(angle), 15),
+        0.0,
+        round(-math.sin(angle), 15),
+        round(math.cos(angle), 15),
+        0.0,
+    ]
+    cx, cy = iw / 2, ih / 2
+    a, b, c, d, e, f = m
+    m[2], m[5] = a * -cx + b * -cy + c, d * -cx + e * -cy + f
+    m[2] += cx
+    m[5] += cy
+    return _RotationWindow(x, y, w, h, rx, ry, tuple(m))
+
+
+def source_crop_window(
+    img: np.ndarray,
+    rotation_deg: float,
+    flip_h: bool,
+    flip_v: bool,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    For the crop window the renderer displays (levels -> rotate
+    (expand=False) -> flip -> crop, with these exact rotation, flips and
+    x, y, w, h), return (values, valid):
+
+    - values[j, i]: the SOURCE value under displayed pixel (i, j), found by
+      mapping the pixel centre back through the inverse of the renderer's
+      transform (the same matrix, _rotation_window) and taking the source
+      pixel that contains it (nearest neighbour, floor -- Pillow's own
+      pixel-containment rule). Nearest neighbour is deliberate: bicubic
+      interpolation would pull saturated values below full scale and hide
+      them. 0 where valid is False.
+    - valid[j, i]: the pixel centre maps inside the source. Where it does
+      not, Pillow fills the displayed pixel with 0 (out-of-source fill).
+
+    Any dtype (uint16, uint8, float32). Qt-free.
+
+    At 0/90/180/270 degrees the values are exactly the source pixels the
+    renderer shows (np.rot90 + flips + crop), with one exception from
+    Pillow itself: a NON-SQUARE image at 90/270 whose width + height is odd
+    is rotated by Pillow's affine path, whose sample points then fall
+    exactly between two source pixels, so the displayed value is a blend of
+    the two; this helper returns one of them (the floor).
+    """
+    ih, iw = img.shape[:2]
+    win = _rotation_window(iw, ih, rotation_deg, flip_h, flip_v, x, y, w, h)
+    a, b, c, d, e, f = win.matrix
+
+    # Pixel centres of the window, in the rotated full-image frame.
+    px = np.arange(win.w, dtype=np.float64)[None, :] + (win.rx + 0.5)
+    py = np.arange(win.h, dtype=np.float64)[:, None] + (win.ry + 0.5)
+    sx = a * px + b * py + c
+    sy = d * px + e * py + f
+
+    valid = (sx >= 0.0) & (sx < iw) & (sy >= 0.0) & (sy < ih)
+    xi = np.clip(np.floor(sx), 0, iw - 1).astype(np.intp)
+    yi = np.clip(np.floor(sy), 0, ih - 1).astype(np.intp)
+    values = np.where(valid, img[yi, xi], 0).astype(img.dtype, copy=False)
+
+    if flip_h:
+        values, valid = values[:, ::-1], valid[:, ::-1]
+    if flip_v:
+        values, valid = values[::-1], valid[::-1]
+    return np.ascontiguousarray(values), np.ascontiguousarray(valid)
+
+
 def levels_rotate_flip_crop_uint16(
     img: np.ndarray,
     black: int,
@@ -516,35 +625,10 @@ def levels_rotate_flip_crop_uint16(
 
     ih, iw = img.shape[:2]
 
-    # a. Clamp exactly like crop_uint16 (expand=False keeps the image size).
-    x = max(0, min(int(x), max(0, iw - 1)))
-    y = max(0, min(int(y), max(0, ih - 1)))
-    w = max(1, min(int(w), iw - x))
-    h = max(1, min(int(h), ih - y))
-
-    # c. The same window in the rotated, unflipped frame.
-    rx = iw - x - w if flip_h else x
-    ry = ih - y - h if flip_v else y
-
-    # d. Destination->source affine matrix, built exactly as Pillow 13.0.0's
-    # Image.rotate builds it for expand=False, center=None, translate=None
-    # (checked against the installed source: angle % 360, -radians,
-    # round(..., 15), centre (w/2, h/2), post_trans (0, 0)).
-    angle = -math.radians(deg % 360.0)
-    m = [
-        round(math.cos(angle), 15),
-        round(math.sin(angle), 15),
-        0.0,
-        round(-math.sin(angle), 15),
-        round(math.cos(angle), 15),
-        0.0,
-    ]
-    cx, cy = iw / 2, ih / 2
-    a, b, c, d, e, f = m
-    m[2], m[5] = a * -cx + b * -cy + c, d * -cx + e * -cy + f
-    m[2] += cx
-    m[5] += cy
-    a, b, c, d, e, f = m
+    # a-d. Clamped window, its unflipped position and Pillow's matrix.
+    x, y, w, h, rx, ry, (a, b, c, d, e, f) = _rotation_window(
+        iw, ih, deg, flip_h, flip_v, x, y, w, h,
+    )
 
     # e. Source bounding box of the window, padded for bicubic, clamped.
     corners = ((rx, ry), (rx + w, ry), (rx, ry + h), (rx + w, ry + h))
@@ -904,34 +988,52 @@ def _shift_mask(mask: np.ndarray, dy: int, dx: int) -> np.ndarray:
     return out
 
 
-def compute_saturation_stats(img: np.ndarray, bit_depth: int) -> SaturationStats:
+def _erode3x3(mask: np.ndarray) -> np.ndarray:
+    """3x3 binary erosion: a pixel survives only if it and all 8 neighbours
+    are set; off-canvas neighbours count as unset."""
+    eroded = mask.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            eroded &= _shift_mask(mask, dy, dx)
+    return eroded
+
+
+def compute_saturation_stats(
+    img: np.ndarray, bit_depth: int, valid: np.ndarray | None = None,
+) -> SaturationStats:
     """
     Detect clipped (saturated) signal in a source image, distinguishing a
     saturated band (a solid contiguous region) from a dust speck (isolated
     hot pixels) via 3x3 binary erosion of the saturation mask.
 
-    Must be called on the source array exactly as imported — before any
+    Must be called on source values exactly as imported — before any
     levels, gamma, rotation, or flip. Saturation is a property of the
     acquisition, not of the display.
+
+    valid (optional, same shape): only these pixels are assessed -- e.g. a
+    displayed crop window from source_crop_window, whose out-of-source
+    pixels must not count. Invalid pixels are never saturated, so a pixel
+    next to them cannot be solid. None: the whole array, as before.
     """
     full_scale = 255 if bit_depth == 8 else 65535
     mask = img == full_scale
+    if valid is not None:
+        mask &= valid
+        total_pixels = int(np.count_nonzero(valid))
+        max_value = int(img[valid].max()) if total_pixels else 0
+    else:
+        total_pixels = int(img.size)
+        max_value = int(img.max()) if img.size else 0
 
-    total_pixels = int(img.size)
     saturated_count = int(np.count_nonzero(mask))
-    max_value = int(img.max()) if img.size else 0
 
     solid_saturated_count = 0
     if saturated_count > 0:
         # Short-circuit above: with no saturated pixels the mask is all-False
         # and erosion is pointless work for the common case.
-        eroded = mask.copy()
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == 0 and dx == 0:
-                    continue
-                eroded &= _shift_mask(mask, dy, dx)
-        solid_saturated_count = int(np.count_nonzero(eroded))
+        solid_saturated_count = int(np.count_nonzero(_erode3x3(mask)))
 
     return SaturationStats(
         max_value=max_value,
@@ -941,3 +1043,51 @@ def compute_saturation_stats(img: np.ndarray, bit_depth: int) -> SaturationStats
         saturated_fraction=(saturated_count / total_pixels) if total_pixels else 0.0,
         solid_saturated_count=solid_saturated_count,
     )
+
+
+def compute_levels_clipping(
+    rendered: np.ndarray,
+    valid: np.ndarray,
+    source_values: np.ndarray,
+    source_full_scale: int | None,
+) -> dict:
+    """
+    Clipping in what the figure shows: displayed pixels at pure white
+    (65535) and pure black (0) in `rendered` -- the crop as rendered by
+    levels_rotate_flip_crop_uint16, i.e. in DISPLAY terms, after invert --
+    counting only `valid` pixels (source_crop_window: Pillow's
+    out-of-source fill is excluded and reported as out_of_source_count).
+
+    Solid counts use the same 3x3 erosion as source saturation. Of the
+    clipped displayed pixels (white or black), source_at_full_scale_count
+    and source_at_zero_count say how many sat at the source's full scale or
+    at 0 (source_values from source_crop_window); both are None for a float
+    source (source_full_scale None), whose display is a bridged image.
+
+    Counts only; the warning rule and wording live in integrity.py.
+    """
+    total = int(np.count_nonzero(valid))
+    white = (rendered == 65535) & valid
+    black = (rendered == 0) & valid
+    white_count = int(np.count_nonzero(white))
+    black_count = int(np.count_nonzero(black))
+    clipped = white | black
+
+    if source_full_scale is None:
+        at_full = at_zero = None
+    else:
+        at_full = int(np.count_nonzero(clipped & (source_values == source_full_scale)))
+        at_zero = int(np.count_nonzero(clipped & (source_values == 0)))
+
+    return {
+        "total_pixels": total,
+        "white_count": white_count,
+        "white_fraction": (white_count / total) if total else 0.0,
+        "white_solid_count": int(np.count_nonzero(_erode3x3(white))) if white_count else 0,
+        "black_count": black_count,
+        "black_fraction": (black_count / total) if total else 0.0,
+        "black_solid_count": int(np.count_nonzero(_erode3x3(black))) if black_count else 0,
+        "source_at_full_scale_count": at_full,
+        "source_at_zero_count": at_zero,
+        "out_of_source_count": int(valid.size - total),
+    }

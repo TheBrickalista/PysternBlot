@@ -28,6 +28,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   blot record now also gives its horizontal and vertical flip, its modality
   (ECL or NIR fluorescence), its display name and its antibody. In the HTML
   report a flip is shown next to the rotation when one is set.
+- **Levels clipping in the integrity report and next to the levels
+  controls.** For each ECL blot and NIR channel, the report gives how much of
+  the displayed crop is pure white and pure black after levels, gamma and
+  invert, how much of it forms solid regions, and how many of those pixels
+  were already at full scale or at zero in the source. The HTML report shows
+  this in the Levels cell, amber when solid clipping is present. The same figures appear
+  live beside the white-point control, e.g. "Clipped: 3.1 % white (solid),
+  0.0 % black", amber when solid clipping is present, with the details in its
+  tooltip. The readout is display-only: it changes nothing in the project and
+  adds nothing to the log.
 
 ### Changed
 - **Integrity report schema v4.** The reports are now
@@ -36,6 +46,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   same meaning and value; v4 only adds fields.
 
 ### Fixed
+- **Crop-region saturation follows rotation and flips.** The integrity
+  report computed crop-region saturation on the unrotated, unflipped source
+  rectangle at the crop's position, so for a rotated or flipped blot or NIR
+  channel it described pixels that are not in the figure. It now reads the
+  source pixels the figure actually shows, and leaves out the corners of a
+  rotated crop that fall outside the image. Integrity reports generated with
+  1.2.0 to 1.4.0 for rotated or flipped blots or NIR channels described a
+  different region from the one shown; regenerate them to get the correct values.
 - **Readable in dark mode.** With the system in dark mode (macOS, Windows,
   or automatic light/dark switching), parts of the interface showed white
   text on white (Preferences, the Display panel of Original Image, the

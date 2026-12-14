@@ -668,6 +668,7 @@ def build_integrity_report(
             "crop_template": project.panel.crop_template.model_dump(),
             "reference_pixel_size_um": project.panel.reference_pixel_size_um,
             "physical_scale_warnings": scale_warnings(project),
+            "figure_reference": project.panel.figure_reference,
         },
         "blots": [
             _blot_record(workspace, project, blot)
@@ -1205,6 +1206,13 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
         for w in panel_scale_warnings
     )
 
+    # Only when set, so a report without one is unchanged.
+    figure_reference = (report.get("panel") or {}).get("figure_reference")
+    figure_reference_html = (
+        f"<p><strong>Figure reference:</strong> {_esc(figure_reference)}</p>\n"
+        if figure_reference else ""
+    )
+
     html = f"""<!doctype html>
 <html>
 <head>
@@ -1226,7 +1234,7 @@ code {{ font-size: 11px; word-break: break-all; }}
 
 <div class="summary">
 <p><strong>Project:</strong> {_esc(report["project"]["name"])}</p>
-<p><strong>Project ID:</strong> {_esc(report["project"]["id"])}</p>
+{figure_reference_html}<p><strong>Project ID:</strong> {_esc(report["project"]["id"])}</p>
 <p><strong>Created UTC:</strong> {_esc(report["created_utc"])}</p>
 <p><strong>Pystern Blot version:</strong> {_esc(report["pysternblot_version"])}</p>
 <p><strong>Schema:</strong> {_esc(report["schema"])}</p>

@@ -38,6 +38,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   0.0 % black", amber when solid clipping is present, with the details in its
   tooltip. The readout is display-only: it changes nothing in the project and
   adds nothing to the log.
+- **Figure reference.** A project's panel can now record where it appears
+  in the publication (e.g. "Fig. 2B"), in the new **Figure** field of the
+  Figure tab. Each change is recorded in the project's log, and the
+  integrity report includes it. Projects without one open as before.
 
 ### Changed
 - **Integrity report schema v4.** The reports are now

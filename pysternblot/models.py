@@ -372,6 +372,12 @@ class Panel(_Model):
     # Opt-in final size (format 2). None: the figure's size follows its
     # images, exactly as before canvases existed.
     canvas: Optional[Canvas] = None
+    # Where this panel appears in the publication, free text ("Fig. 2B",
+    # "Fig. S3A"). A project is one figure panel, so the reference is the
+    # panel's. None: not set. Changed only through a logged
+    # figure_reference_changed entry. No format bump: a format 1 reader
+    # keeps it as an unknown field (extra="allow").
+    figure_reference: str | None = None
 
 class SaturationStats(_Model):
     # Union (not float): uint sources must keep serializing as an int, exactly

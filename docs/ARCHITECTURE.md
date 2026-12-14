@@ -45,9 +45,16 @@ Project
     ├── layout (order: list[blot_id])
     ├── legend (upper_rows / lower_rows: LegendRow — cells, cell_groups, parent_groups)
     ├── lane_layout (header_block, groups)
-    └── canvas (Optional[Canvas]: preset snapshot, page_width/height_mm,
-                panel_width_mm, panel_height_mm | None = fit) — format 2
+    ├── canvas (Optional[Canvas]: preset snapshot, page_width/height_mm,
+    │           panel_width_mm, panel_height_mm | None = fit) — format 2
+    └── figure_reference (Optional[str]: "Fig. 2B"; a project is one panel)
 ```
+
+`panel.figure_reference` needs no format bump: a format 1 reader keeps it as
+an unknown field. It changes only through `MainWindow.set_figure_reference()`,
+one `figure_reference_changed` entry (old → new) and a save; the Figure tab's
+field calls it. The integrity report carries it as `panel.figure_reference`
+(null when unset); the HTML report shows it only when set.
 
 `Project` also holds `assets: dict[sha256, AssetEntry]`, `marker_sets`, and
 `operation_log`. `ProjectMeta` (the lightweight record stored alongside each

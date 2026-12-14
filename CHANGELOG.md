@@ -60,6 +60,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   without compression loss. The dialog can also export the byte-exact source
   files. Every file written is recorded in the project's log with its
   SHA-256.
+- **Export EPS.** A new **Export EPS** button, next to Export SVG, writes the
+  final figure as Encapsulated PostScript for journals that require EPS (for
+  example JCB or PLOS). The page is the same as the PDF's (the exact panel on
+  a canvas), images are embedded without compression loss at their own pixel
+  size, with the same 8-bit pixels as the PDF, and text is converted to
+  outlines: no fonts are embedded or needed. To edit text later, use the PDF
+  or SVG export. A figure that uses something EPS cannot represent (such as
+  transparency) is refused with a message rather than exported differently.
+  The export is recorded in the project's log with its SHA-256 and listed in
+  the integrity reports.
 
 ### Changed
 - **"No saturation" says what was measured.** Where the integrity report

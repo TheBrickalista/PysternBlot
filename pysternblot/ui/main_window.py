@@ -474,6 +474,13 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.export_svg_btn.clicked.connect(self.export_final_svg)
         final_top.addWidget(self.export_svg_btn)
 
+        self.export_eps_btn = QPushButton("Export EPS")
+        self.export_eps_btn.setToolTip(
+            "Vector EPS for journals that require it: text converted to outlines "
+            "(to edit text, export PDF or SVG)")
+        self.export_eps_btn.clicked.connect(self.export_final_eps)
+        final_top.addWidget(self.export_eps_btn)
+
         self.export_integrity_btn = QPushButton("Export Integrity Report")
         self.export_integrity_btn.clicked.connect(self.export_integrity_report)
         final_top.addWidget(self.export_integrity_btn)

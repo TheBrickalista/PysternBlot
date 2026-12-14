@@ -225,6 +225,55 @@ calls `apply_panel_drag` (deferred past the mouse event), which goes through
 `MainWindow.set_canvas`, the single entry point for a canvas change (one
 `canvas_changed` entry, then a save; `fit_view=False` keeps the zoom).
 
+### EPS export (`eps_engine.py`)
+
+Qt 6 has no PostScript output, so the final-figure EPS goes through a Python
+`QPaintEngine`: `EpsPaintDevice` (a page of w × h pt at `_PDF_RESOLUTION`
+dpi; `metric()` and `paintEngine()` only, the engine kept referenced from
+Python) and `EpsPaintEngine`, which claims all paint-engine features (with
+none, Qt rasterises text, images and lines). `export_final_eps` uses the
+PDF's page geometry (`_figure_size_pt` without a canvas, the exact panel box
+with one, stated in `%%HiResBoundingBox`; `%%BoundingBox` rounded outwards)
+and the PDF's painter setup (`_figure_painter_setup`, shared with
+`_write_scene_pdf` / `_write_canvas_pdf`), then calls `scene.render()` as the
+PDF does: one drawing path, and cosmetic pens one device pixel wide in both.
+
+- **Text as outlines.** `drawTextItem` is left to `QPaintEngine`'s default,
+  which fills each text run's glyph outlines (`drawPath`). No font is embedded
+  or named. Editable text is the PDF's and SVG's job: Affinity converts EPS
+  text to curves whatever the file contains (a spike with embedded Type 42
+  fonts showed it), and journals that ask for EPS then never depend on fonts.
+- **Vectors.** Every draw is `gsave`, the clip paths (device space;
+  `ReplaceClip` resets them, `IntersectClip` adds one, `clip`/`eoclip` by
+  fill rule), the item transform, the drawing, `grestore`. Paths fill with
+  `fill` / `eofill` by their fill rule; pens map width, colour, cap (Qt's
+  default SquareCap is `2 setlinecap`), join, miter limit and dashes (the
+  dash array Qt's PDF engine writes). A cosmetic pen is stroked after
+  `pbDev setmatrix` (the device matrix), so its width is in device pixels.
+- **Images**: lossless at their own pixel size, 8 bits per component,
+  `/FlateDecode` + `/ASCII85Decode` in an image dictionary (never DCT);
+  `/DeviceGray` when every pixel is grey, else `/DeviceRGB`; 16-bit grey is
+  reduced by Qt's conversion, which gives exactly the PDF's pixels
+  (`tests/test_eps_export.py` compares every 16-bit level); alpha is
+  composited onto white. The source rect is honoured (the whole image is
+  written, clipped to the target).
+- **No silent degradation.** PostScript has no transparency: opacity or a
+  colour alpha below 1, any brush but a solid colour, a composition mode
+  other than SourceOver, a perspective transform or a tiled pixmap is
+  recorded as a problem, and `write()` raises `EpsUnsupportedError` (the
+  export shows it; nothing is written or logged). A Python exception cannot
+  cross Qt's C++ painter, so every engine method records its own errors the
+  same way. The final-figure scene uses none of these (the Multiply membrane
+  overlay exists only in the provenance scene).
+
+The file is DSC 3.0 (`%!PS-Adobe-3.0 EPSF-3.0`, LanguageLevel 3, one page,
+prolog in a private `PysternBlotEPS` dictionary), written through a temp file
+and logged as `export_generated` (`format: "eps"`, field `final_eps`, the
+canvas provenance on a canvas). The rendering tests compare Ghostscript's
+rendering with Qt's raster of the same figure (the PNG export on a canvas);
+CI installs Ghostscript and sets `PYSTERNBLOT_REQUIRE_GS=1` so they never
+skip.
+
 ## Physical scale (`physical_scale.py`)
 
 Some instruments export a fixed pixel grid whatever area was imaged (ImageQuant
@@ -269,8 +318,8 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, 
 - **`marker_set_mixin.py`** — protein-ladder preset CRUD.
 - **`overlay_ladder_mixin.py`** — overlay-ladder assignment and protein-label
   controls.
-- **`export_mixin.py`** — PNG/PDF/SVG/TIFF and integrity-report exports, with a
-  pre-export 8-bit warning.
+- **`export_mixin.py`** — PNG/PDF/SVG/EPS/TIFF and integrity-report exports,
+  with a pre-export 8-bit warning.
 - **`legend_tab.py`** — standalone legend-editing widget. It compares the
   legend with its last committed state on each committed edit, and
   `take_edits()` gives the log entries (`legend_mode_changed`,
@@ -478,7 +527,8 @@ Pyblication. The contract is Pyblication's `docs/plugin-protocol.md`
   writes nothing.
 - Exports are on disk with their log entry before the export dialog reports
   success (every export handler logs, then `_save_project()`, then shows the
-  message); `tests/test_pyblication_ui.py` checks this for PNG, PDF and SVG.
+  message); `tests/test_pyblication_ui.py` checks this for PNG, PDF and SVG,
+  `tests/test_eps_export.py` for EPS.
 - **`open_project_send` / `open_project_live`** add `--export-to`, and
   `--preview-to`, `--link` and `--canvas` for the live link. `provenance` is
   accepted and ignored. `describe()["live_link"]` is 1; the plugin protocol

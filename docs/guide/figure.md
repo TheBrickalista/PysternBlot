@@ -87,8 +87,8 @@ With a canvas:
   page or the journal's maximum height, when it is wider than the page, when
   the labels alone do not fit it, when a text size is outside the journal's
   range, or when a line is thinner than its minimum;
-- **Export PDF**, **Export SVG** and **Keep this version** produce a page of
-  exactly the panel's size; **Export PNG** renders it at the journal's dpi
+- **Export PDF**, **Export SVG**, **Export EPS** and **Keep this version**
+  produce a page of exactly the panel's size; **Export PNG** renders it at the journal's dpi
   (300 dpi for a custom page). Each export records the page, the panel, the
   effective resolution of every image and the active warnings; the integrity
   reports list them.
@@ -107,6 +107,7 @@ canvas: they stay in image pixels.
 | **Export PNG** | Raster image — suitable for presentations and preprints |
 | **Export PDF** | Vector output — ready for submission |
 | **Export SVG** | Fully editable vector — open in Inkscape or Illustrator for final layout |
+| **Export EPS** | Vector EPS for journals that require it (e.g. JCB, PLOS). Same page and images as the PDF; text is converted to outlines, so no fonts are needed. To edit text, use the PDF or SVG export |
 
 ## Integrity exports
 

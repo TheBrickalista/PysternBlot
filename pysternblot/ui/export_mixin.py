@@ -22,8 +22,10 @@ from PySide6.QtSvg import QSvgGenerator
 
 from pathlib import Path
 
+from .. import __version__
 from ..canvas import MM_PER_INCH, PT_PER_INCH, page_record, panel_record, raster_dpi
 from ..migrations import unrecognized_canvas
+from ..eps_engine import EpsPaintDevice, EpsUnsupportedError
 from ..image_utils import get_bit_depth
 from ..render import (
     PanelRender,
@@ -51,15 +53,17 @@ from ..transparency import write_blot_transparency_pdf
 from .transparency_dialog import BlotTransparencyDialog
 
 
-# Final-figure PDF and SVG share one size, 1 scene unit = 1 pt (QSvgGenerator's
-# 72 dpi):
+# Final-figure PDF, EPS and SVG share one size, 1 scene unit = 1 pt
+# (QSvgGenerator's 72 dpi):
 #   - without a canvas, the scene rect rounded up to whole points, because Qt
 #     writes the PDF /MediaBox in whole points. The scene is drawn 1:1 at the
 #     origin, so any slack (< 1 pt) is white at the right / bottom; nothing is
 #     stretched;
 #   - with a canvas, exactly the canvas panel (fractional points): Qt's whole-
-#     point page is cut down by rewriting its /MediaBox (_exact_media_box).
-# _PDF_RESOLUTION is the PDF painter's device resolution. Images and normal
+#     point page is cut down by rewriting its /MediaBox (_exact_media_box);
+#     the EPS states the exact size in its %%HiResBoundingBox.
+# _PDF_RESOLUTION is the PDF painter's device resolution, and the EPS
+# device's (_figure_painter_setup), so both draw cosmetic pens alike. Images and normal
 # pens do not depend on it, but cosmetic pens (the figure without a canvas)
 # are measured in its device units: a 1 px cosmetic border prints at
 # 72 / 300 = 0.24 pt, and the 5 / 8 px marker pens at 1.2 / 1.92 pt. A canvas
@@ -69,6 +73,14 @@ _PDF_RESOLUTION = 300
 
 def _figure_size_pt(rect: QRectF) -> tuple[int, int]:
     return max(1, math.ceil(rect.width())), max(1, math.ceil(rect.height()))
+
+
+def _figure_painter_setup(painter: QPainter) -> None:
+    """The final-figure PDF and EPS painter: antialiasing, lossless images,
+    and 1 scene unit = 1 pt on a device of _PDF_RESOLUTION dpi."""
+    painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
+                           | QPainter.LosslessImageRendering)
+    painter.scale(_PDF_RESOLUTION / 72.0, _PDF_RESOLUTION / 72.0)   # 1 scene unit = 1 pt
 
 
 # SHARED-CORE candidate (from Pycrograph: pycrograph/export.py _pdf) — adapted:
@@ -88,9 +100,7 @@ def _write_scene_pdf(scene, rect: QRectF, path: str) -> bool:
     painter = QPainter(writer)
     if not painter.isActive():
         return False
-    painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
-                           | QPainter.LosslessImageRendering)
-    painter.scale(_PDF_RESOLUTION / 72.0, _PDF_RESOLUTION / 72.0)   # 1 scene unit = 1 pt
+    _figure_painter_setup(painter)
     scene.render(painter, QRectF(0, 0, rect.width(), rect.height()), rect)
     painter.end()  # the file is complete on disk once end() returns
     return True
@@ -170,9 +180,7 @@ def _write_canvas_pdf(scene, box: QRectF, path: str) -> bool:
         painter = QPainter(writer)
         if not painter.isActive():
             return False
-        painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
-                               | QPainter.LosslessImageRendering)
-        painter.scale(_PDF_RESOLUTION / 72.0, _PDF_RESOLUTION / 72.0)   # 1 scene unit = 1 pt
+        _figure_painter_setup(painter)
         # PDF y runs up from the page's bottom: put the content against the
         # top of the whole-point page, which is the top of the exact box.
         painter.translate(0.0, page_h - h_pt)
@@ -187,6 +195,35 @@ def _write_canvas_pdf(scene, box: QRectF, path: str) -> bool:
         except OSError:
             pass
     return True
+
+
+def _write_eps(scene, source: QRectF, w_pt: float, h_pt: float, path: str) -> bool:
+    """Draw the scene's source rect at the top-left of a w_pt x h_pt page
+    through the EPS engine (eps_engine), with the PDF's painter setup, and
+    write it (temp file, then replaced). Text as outlines, no fonts. False if
+    the painter cannot start; EpsUnsupportedError (nothing written) if the
+    drawing uses what EPS cannot represent; OSError if it cannot be written."""
+    device = EpsPaintDevice(w_pt, h_pt, _PDF_RESOLUTION)
+    painter = QPainter(device)
+    if not painter.isActive():
+        return False
+    _figure_painter_setup(painter)
+    scene.render(painter, QRectF(0, 0, source.width(), source.height()), source)
+    painter.end()
+    device.write(path, title=Path(path).name, creator=f"PysternBlot {__version__}")
+    return True
+
+
+def _write_scene_eps(scene, rect: QRectF, path: str) -> bool:
+    """The figure without a canvas: the PDF's page, rect rounded up to whole
+    points, content at the top-left."""
+    w_pt, h_pt = _figure_size_pt(rect)
+    return _write_eps(scene, rect, w_pt, h_pt, path)
+
+
+def _write_canvas_eps(scene, box: QRectF, path: str) -> bool:
+    """The canvas panel box, exactly its size in points (fractional)."""
+    return _write_eps(scene, box, box.width(), box.height(), path)
 
 
 def _write_scene_svg(scene, rect: QRectF, path: str) -> bool:
@@ -935,6 +972,56 @@ class _ExportMixin:
         self._save_project()
 
         QMessageBox.information(self, "Exported", f"Saved SVG:\n{path}\nSHA-256: {sha[:12]}…")
+
+    def export_final_eps(self):
+        """The final figure as EPS for journals that require it: the PDF's
+        page, text as outlines (no fonts), images lossless."""
+        if self._refuse_if_read_only("export from it"):
+            return
+        self._flush_gesture()   # export the committed state, after its log entry
+        panel = self._final_panel()
+        if panel is None:
+            return
+        scene, rect = panel.scene, panel.export_rect
+
+        if not self._warn_8bit_export():
+            return
+
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Final Result as EPS",
+            "",
+            "EPS (*.eps)"
+        )
+        if not path:
+            return
+
+        if not path.lower().endswith(".eps"):
+            path += ".eps"
+
+        canvas = panel.canvas
+        try:
+            written = (_write_canvas_eps(scene, rect, path) if canvas is not None
+                       else _write_scene_eps(scene, rect, path))
+        except (OSError, EpsUnsupportedError) as e:
+            QMessageBox.critical(self, "Export error", f"Could not write EPS:\n{path}\n{e}")
+            return
+        if not written:
+            QMessageBox.critical(self, "Export error", f"Could not write EPS:\n{path}")
+            return
+
+        try:
+            sha = self._log_export(
+                path, fmt="eps", field="final_eps",
+                target_id=self.current_project.project.id if self.current_project else None,
+                extra=canvas_provenance(panel) if canvas is not None else None,
+            )
+        except OSError as e:
+            QMessageBox.critical(self, "Export error", f"Could not verify the exported EPS:\n{e}")
+            return
+        self._save_project()
+
+        QMessageBox.information(self, "Exported", f"Saved EPS:\n{path}\nSHA-256: {sha[:12]}…")
 
     def _export_provenance_scene_to_tiff(self, blot_id: str, path: str, nir_channel_index: int = 0):
         if b"tiff" not in QImageWriter.supportedImageFormats():

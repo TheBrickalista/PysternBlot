@@ -2001,7 +2001,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         )
         if dlg.exec() != QDialog.Accepted or dlg.chosen_method is None:
             return
-        getattr(self, dlg.chosen_method)()
+        getattr(self, dlg.chosen_method)(*dlg.chosen_args)
 
     def open_canvas_dialog(self) -> None:
         """Canvas… button: choose the canvas, applied as one user action:

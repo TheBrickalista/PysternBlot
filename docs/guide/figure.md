@@ -114,7 +114,7 @@ then asks where to save, as before.
 | Purpose | Exports |
 |---|---|
 | **Journal submission: figure** | PDF, EPS, PNG. The dialog shows the current canvas, or says that without one the size follows the images, with a **Canvas…** button |
-| **Journal submission: supporting files** | Blot transparency, all source files, integrity report |
+| **Original data for journals** | This panel's original data, prepared for the journal you choose (see [below](#original-data-for-journals)); or one piece: Blot transparency, all source files, integrity report |
 | **Presentation / slides** | PNG |
 | **Editing in a vector app** | PDF, SVG |
 | **Audit / review** | Integrity report, detailed report |
@@ -142,8 +142,8 @@ guidelines.
 
 ### Blot transparency PDF
 
-**Export Blot Transparency…** (in **Export…**, under **Journal submission:
-supporting files**) prepares the full, uncropped blots that the
+**Export Blot Transparency…** (in **Export…**, under **Original data for
+journals**, **Or export one piece:**) prepares the full, uncropped blots that the
 Journal of Cell Science asks for under "Blot transparency", and that Nature
 and PLOS ask for as raw images. Choose the figure reference (for example
 *Fig. 2B*; it is the same value as the **Figure** field, and a change is
@@ -168,6 +168,56 @@ embedded at full resolution without compression loss.
 
 Blots and channels excluded from the final figure get no page. Files that
 already exist in the folder are replaced only after you confirm.
+
+### Original data for journals
+
+Journals ask for the original, uncropped blots behind a figure in different
+ways: one file for the whole manuscript, one file per figure or one zipped
+folder per figure, under a set name, with set labels and size limits.
+**Export…** → **Original data for journals** prepares this panel's files for
+the journal you choose. **PysternBlot exports one panel at a time: you
+assemble the files of all panels into what the journal asks for.**
+
+Choose the journal under **Journal:**. The dialog shows what it asks for,
+the delivery, the final file name, the labels it requires, its size limit
+and when to send the files, with links to the journal's pages and the date
+they were checked. Journals change their guidelines: check the current
+author guidelines before you submit. **Other journal** gives the same files
+with generic instructions.
+
+| Journal | Delivery | Final file name | Size limit |
+|---|---|---|---|
+| Journal of Cell Science | One file for all figures of the manuscript | Blot transparency (title of the supplementary figure) | 50 MB for all supplementary data |
+| PLOS | One file for all figures of the manuscript | S1_raw_images | 20 MB for one file covering all figures |
+| JCB, JEM and JHI | One file per figure | SourceDataF*n* (main figure) or SourceDataFS*n* (supplementary figure) | None stated |
+| Nature Portfolio | One file per figure | None set by the journal | None stated |
+| Cell Metabolism | One file for all figures of the manuscript | Data S1 - Source Data | None stated |
+| eLife | One zipped folder per figure, with the source files | Figure *n*–Source Data 1 (or Figure *n*–Figure Supplement *m*–Source Data 1) | 100 MB for each source data file |
+| JCI | One file for all figures of the manuscript | None set by the journal | None stated |
+
+**Export for {journal}…** asks for the figure reference (e.g. *Fig. 2B*), a
+folder and whether to also export the source files (always, for eLife,
+which requires them). When the final name contains the figure number, it is
+read from the figure reference; if it cannot be read, type the final name.
+The export writes, with names from the figure reference:
+
+- `Fig2B_blot_transparency.pdf` and `Fig2B_blot_transparency_report.json`
+  and `.html`: the Blot transparency PDF and its integrity report, as above;
+- one PDF and one SVG page per figure row, e.g.
+  `Fig2B_row1_GAPDH_uncropped.pdf` and `.svg`: the same page as in the
+  combined PDF, plus a line citing the report, ready to combine with the
+  pages of other panels;
+- the source files, when the journal requires them or you ask;
+- `Fig2B_<journal>_how_to_assemble.txt`: what the journal asks for, how to
+  combine these files with those of the other panels (for the whole
+  manuscript, or for this figure only), the final name, the labels the
+  journal requires and which of them are already on the pages, the size
+  limit, and every file written with its SHA-256.
+
+The message at the end compares this panel's file with the journal's size
+limit, when it states one (in MB of 1,000,000 bytes); it never stops the
+export. Every file is recorded in the project's log with its SHA-256 and
+listed in later integrity reports. The journal you chose last is remembered.
 
 See [Provenance and integrity](../concepts/provenance.md) for what these reports
 contain and why, and the [About tab](about.md) for version and citation

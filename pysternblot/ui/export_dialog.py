@@ -16,14 +16,21 @@ dialog, refusals, logging, save and messages are the method's own.
 The last purpose selected is remembered per context (the tab the dialog
 was opened from) in QSettings; a failing QSettings only means the
 context's default purpose is used.
+
+"Original data for journals" also has a journal picker (the profiles of
+journal_source_data.py, remembered the same way): for the chosen journal it
+shows what the journal asks, and its button runs the export for that
+journal (chosen_method with the profile id in chosen_args).
 """
 
 from __future__ import annotations
 
+import html
 from dataclasses import dataclass
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -38,10 +45,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..journal_instructions import DELIVERY_TEXT, size_limit_text
+from ..journal_source_data import OTHER_ID, Profile, describe_final_name, load_catalog
+
 FIGURE = "figure"
 ORIGINAL_IMAGE = "original_image"
 
 SETTINGS_KEY = "export_dialog/last_purpose/{context}"
+JOURNAL_SETTINGS_KEY = "export_dialog/journal_profile"
 
 
 @dataclass(frozen=True)
@@ -142,9 +153,10 @@ PURPOSES: tuple[Purpose, ...] = (
         "between journals: check the journal's author guidelines.",
         ("pdf", "eps", "png")),
     Purpose(
-        JOURNAL_SUPPORTING, "Journal submission: supporting files",
-        "Files that back up the figure, for journals or reviewers who ask for them. Check "
-        "the journal's author guidelines for what is required.",
+        JOURNAL_SUPPORTING, "Original data for journals",
+        "Uncropped blots, source files and the integrity report of this panel, prepared "
+        "for a journal. PysternBlot exports one panel at a time: you assemble the files of "
+        "all panels into what the journal asks for.",
         ("transparency", "all_sources", "integrity")),
     Purpose(
         PRESENTATION, "Presentation / slides",
@@ -174,6 +186,25 @@ NO_BLOT_TEXT = "No blot in this project. Import a blot to use these exports."
 NO_CANVAS_TEXT = ("No canvas: the figure's size follows its images. To set a printed size "
                   "or a journal preset, use Canvas…")
 CANVAS_METHOD = "open_canvas_dialog"
+JOURNAL_METHOD = "export_original_data_for_journal"
+
+JOURNAL_RESULT_TEXT = (
+    "The Blot transparency PDF and its integrity report, one PDF and one SVG page per "
+    "figure row, the source files when the journal needs them (or when you ask), and a "
+    "text file saying how to assemble them.")
+ONE_PIECE_HEADING = "Or export one piece:"
+
+
+def journal_button_text(profile: Profile) -> str:
+    if profile.id == OTHER_ID:
+        return "Export for another journal…"
+    return f"Export for {profile.name}…"
+
+
+def checked_text(profile: Profile) -> str:
+    dates = sorted({s.checked.isoformat() for s in profile.sources})
+    return (f"Checked on {' and '.join(dates)}; check the journal's current "
+            "author guidelines.")
 
 
 def _settings() -> QSettings:
@@ -198,6 +229,24 @@ def save_last_purpose(context: str, purpose_id: str) -> None:
         pass
 
 
+def load_last_journal() -> str | None:
+    """The journal profile last chosen, or None (never set, or QSettings
+    failed)."""
+    try:
+        value = _settings().value(JOURNAL_SETTINGS_KEY, None)
+    except Exception:  # noqa: BLE001 - any failure: the first profile
+        return None
+    return value if isinstance(value, str) else None
+
+
+def save_last_journal(profile_id: str) -> None:
+    """Remember the journal profile; a failure is ignored."""
+    try:
+        _settings().setValue(JOURNAL_SETTINGS_KEY, profile_id)
+    except Exception:  # noqa: BLE001, S110 - never block the dialog
+        pass
+
+
 class ExportDialog(QDialog):
     """canvas_text: the Figure tab's canvas status, or None when there is
     no canvas. blot_name: the current blot's name, or None when there is
@@ -209,9 +258,16 @@ class ExportDialog(QDialog):
         self.setWindowTitle("Export")
         self.context = context
         self.chosen_method: str | None = None
+        self.chosen_args: tuple = ()        # e.g. (profile id,) for the journal export
         # entry buttons per purpose, for tests: {purpose_id: {entry_id: QPushButton}}
         self.entry_buttons: dict[str, dict[str, QPushButton]] = {}
         self.canvas_button: QPushButton | None = None
+        # Original data for journals: the picker, the details per profile,
+        # and the one button that runs the export for the chosen journal.
+        self.profiles: list[Profile] = load_catalog().with_other()
+        self.journal_combo: QComboBox | None = None
+        self.journal_details: list[QWidget] = []     # one per profile; the chosen one shown
+        self.journal_button: QPushButton | None = None
 
         self.purpose_list = QListWidget()
         self.pages = QStackedWidget()
@@ -266,9 +322,97 @@ class ExportDialog(QDialog):
         self.pages.setCurrentIndex(row)
         save_last_purpose(self.context, PURPOSES[row].id)
 
-    def _choose(self, method: str) -> None:
+    def _choose(self, method: str, args: tuple = ()) -> None:
         self.chosen_method = method
+        self.chosen_args = args
         self.accept()
+
+    # ------------------------------------------------------------------
+    # Original data for journals
+
+    def current_journal(self) -> Profile:
+        return self.profiles[self.journal_combo.currentIndex()]
+
+    def select_journal(self, profile_id: str) -> None:
+        self.journal_combo.setCurrentIndex([p.id for p in self.profiles].index(profile_id))
+
+    def _on_journal_changed(self, index: int) -> None:
+        if index < 0:
+            return
+        profile = self.profiles[index]
+        for i, details in enumerate(self.journal_details):
+            details.setVisible(i == index)
+        self.journal_button.setText(journal_button_text(profile))
+        save_last_journal(profile.id)
+
+    def _journal_section(self, v: QVBoxLayout) -> None:
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Journal:"))
+        self.journal_combo = QComboBox()
+        for profile in self.profiles:
+            self.journal_combo.addItem(profile.name, profile.id)
+        row.addWidget(self.journal_combo, 1)
+        v.addLayout(row)
+
+        # Shown and hidden rather than stacked: the wrapped labels then take
+        # the height their width needs.
+        for profile in self.profiles:
+            details = self._journal_details(profile)
+            details.setVisible(False)
+            self.journal_details.append(details)
+            v.addWidget(details)
+
+        self.journal_button = QPushButton()
+        self.journal_button.clicked.connect(
+            lambda: self._choose(JOURNAL_METHOD, (self.current_journal().id,)))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(self.journal_button, 0, 0, Qt.AlignTop)
+        grid.addWidget(self._wrapped(JOURNAL_RESULT_TEXT, "color: #4b5563; font-size: 11px;"),
+                       0, 1)
+        v.addLayout(grid)
+
+        ids = [p.id for p in self.profiles]
+        start = load_last_journal()
+        index = ids.index(start) if start in ids else 0
+        self.journal_combo.setCurrentIndex(index)
+        self._on_journal_changed(index)
+        self.journal_combo.currentIndexChanged.connect(self._on_journal_changed)
+
+    def _journal_details(self, profile: Profile) -> QWidget:
+        box = QWidget()
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 4, 0, 4)
+        grid.setHorizontalSpacing(12)
+        grid.setColumnStretch(1, 1)
+
+        def add_row(label: str, field: QWidget) -> None:
+            row = grid.rowCount()
+            grid.addWidget(QLabel(label), row, 0, Qt.AlignTop)
+            grid.addWidget(field, row, 1)
+
+        add_row("Asks for:", self._wrapped(profile.asks))
+        if profile.id == OTHER_ID:
+            add_row("What to do:", self._wrapped(profile.what_to_do))
+            return box
+        add_row("Delivery:", self._wrapped(DELIVERY_TEXT[profile.delivery]))
+        add_row("Final file name:", self._wrapped(describe_final_name(profile)))
+        labels = "\n".join(f"• {label}" for label in profile.required_labels) or "None stated"
+        add_row("Labels required:", self._wrapped(labels))
+        add_row("Size limit:", self._wrapped(size_limit_text(profile)))
+        add_row("When:", self._wrapped(profile.timing))
+        links = QLabel("<br>".join(
+            f'<a href="{html.escape(s.url)}">{html.escape(s.url)}</a>'
+            + (f" ({html.escape(s.note)})" if s.note else "")
+            for s in profile.sources))
+        links.setTextFormat(Qt.RichText)
+        links.setOpenExternalLinks(True)
+        links.setWordWrap(True)
+        links.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        add_row("Sources:", links)
+        add_row("", self._wrapped(checked_text(profile), "color: #4b5563; font-size: 11px;"))
+        return box
 
     # ------------------------------------------------------------------
 
@@ -313,10 +457,18 @@ class ExportDialog(QDialog):
             row.addWidget(self.canvas_button, 0, Qt.AlignTop)
             v.addLayout(row)
 
+        if purpose.id == JOURNAL_SUPPORTING:
+            self._journal_section(v)
+
         line = QFrame()
         line.setFrameShape(QFrame.HLine)
         line.setFrameShadow(QFrame.Sunken)
         v.addWidget(line)
+
+        if purpose.id == JOURNAL_SUPPORTING:
+            heading = QLabel(ONE_PIECE_HEADING)
+            heading.setStyleSheet("font-weight: bold;")
+            v.addWidget(heading)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)

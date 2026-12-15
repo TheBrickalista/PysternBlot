@@ -6,7 +6,13 @@
 # the Free Software Foundation, version 3 of the License.
 
 """The Blot transparency export dialog: figure reference (pre-filled,
-editable), output folder, and whether to also export the source files."""
+editable), output folder, and whether to also export the source files.
+
+With a journal profile (the "Original data for journals" export), the same
+dialog says what is written for that journal, asks for the final file name
+when the journal's name needs a figure number that the figure reference
+does not give, and ticks (and locks) the source files when the journal
+needs the raw originals. Without a profile it is unchanged."""
 
 from __future__ import annotations
 
@@ -23,18 +29,34 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from ..journal_source_data import Profile, final_name, needs_figure_number
+
+FINAL_NAME_HINT = ("Could not read a figure number from the figure reference: "
+                   "type the final file name.")
+
 
 class BlotTransparencyDialog(QDialog):
 
-    def __init__(self, parent=None, figure_reference: str = "", folder: str = ""):
+    def __init__(self, parent=None, figure_reference: str = "", folder: str = "",
+                 profile: Profile | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Export Blot Transparency")
-
-        intro = QLabel(
-            "Writes a PDF with the full, uncropped membrane of every blot and channel in "
-            "the figure, with molecular-weight markers and the region shown in the figure "
-            "(Journal of Cell Science “Blot transparency”), and the integrity "
-            "report it cites (JSON and HTML).")
+        self.profile = profile
+        self.final_name_edit: QLineEdit | None = None
+        self.final_name_hint: QLabel | None = None
+        self._final_name_typed = False
+        if profile is None:
+            self.setWindowTitle("Export Blot Transparency")
+            intro = QLabel(
+                "Writes a PDF with the full, uncropped membrane of every blot and channel in "
+                "the figure, with molecular-weight markers and the region shown in the figure "
+                "(Journal of Cell Science “Blot transparency”), and the integrity "
+                "report it cites (JSON and HTML).")
+        else:
+            self.setWindowTitle(f"Original data for {profile.name}")
+            intro = QLabel(
+                "Writes the Blot transparency PDF and its integrity report, one PDF and one "
+                "SVG page per figure row (each blot and NIR channel shown in the figure), and "
+                f"a text file on how to assemble them for {profile.name}.")
         intro.setWordWrap(True)
 
         self.figure_reference_edit = QLineEdit(figure_reference)
@@ -47,11 +69,30 @@ class BlotTransparencyDialog(QDialog):
         folder_row.addWidget(self.folder_edit, 1)
         folder_row.addWidget(choose)
 
-        self.sources_cb = QCheckBox(
-            "Also export the source files of the included blots (byte-exact copies)")
+        sources_text = "Also export the source files of the included blots (byte-exact copies)"
+        required = profile is not None and profile.requires_sources
+        if required:
+            sources_text += f" — required by {profile.name}"
+        self.sources_cb = QCheckBox(sources_text)
+        if required:
+            self.sources_cb.setChecked(True)
+            self.sources_cb.setEnabled(False)
 
         form = QFormLayout()
         form.addRow("Figure reference", self.figure_reference_edit)
+        if profile is not None and needs_figure_number(profile):
+            self.final_name_edit = QLineEdit()
+            example = final_name(profile, "Fig. 2")
+            if example:
+                self.final_name_edit.setPlaceholderText(f"e.g. {example}")
+            self.final_name_edit.textEdited.connect(self._on_final_name_typed)
+            self.final_name_edit.textChanged.connect(self._update_ok)
+            self.final_name_hint = QLabel(FINAL_NAME_HINT)
+            self.final_name_hint.setWordWrap(True)
+            self.final_name_hint.setStyleSheet("color: #92400e;")
+            form.addRow("Final file name", self.final_name_edit)
+            form.addRow("", self.final_name_hint)
+            self.figure_reference_edit.textChanged.connect(self._follow_figure_reference)
         form.addRow("Folder", folder_row)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -59,6 +100,8 @@ class BlotTransparencyDialog(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.folder_edit.textChanged.connect(self._update_ok)
+        if self.final_name_edit is not None:
+            self._follow_figure_reference()
         self._update_ok()
 
         layout = QVBoxLayout(self)
@@ -74,10 +117,37 @@ class BlotTransparencyDialog(QDialog):
         if folder:
             self.folder_edit.setText(folder)
 
+    def _on_final_name_typed(self, _text: str) -> None:
+        # Typed by the user: no longer follows the figure reference.
+        self._final_name_typed = True
+
+    def _follow_figure_reference(self) -> None:
+        """The final name follows the figure reference until the user types
+        one (empty when the reference gives no figure number)."""
+        if not self._final_name_typed:
+            self.final_name_edit.setText(
+                final_name(self.profile, self.figure_reference_edit.text()) or "")
+        self._update_ok()
+
     def _update_ok(self) -> None:
-        self.buttons.button(QDialogButtonBox.Ok).setEnabled(bool(self.folder_edit.text().strip()))
+        ok = bool(self.folder_edit.text().strip())
+        if self.final_name_edit is not None:
+            filled = bool(self.final_name_edit.text().strip())
+            ok = ok and filled
+            # Export needs the name: say how to get one while it is empty.
+            self.final_name_hint.setVisible(not filled)
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(ok)
 
     def values(self) -> tuple[str, str, bool]:
         """(figure reference text, folder, include source files)."""
         return (self.figure_reference_edit.text(), self.folder_edit.text().strip(),
                 self.sources_cb.isChecked())
+
+    def final_name(self) -> str | None:
+        """The journal's name for the assembled file: typed or derived here,
+        else the profile's fixed name, else None (the journal sets none)."""
+        if self.profile is None:
+            return None
+        if self.final_name_edit is not None:
+            return self.final_name_edit.text().strip() or None
+        return final_name(self.profile, self.figure_reference_edit.text())

@@ -89,8 +89,8 @@ pysternblot --project <project-id> --export-to /absolute/path/panels/blot.pdf
 ```
 
 A **Keep this version** button then appears in the toolbar and next to
-**Export PDF**. It is enabled while that project is open. It writes the final
-PDF, the same file as **Export PDF**, to that path:
+**Export…**. It is enabled while that project is open. It writes the final
+PDF, the same file as the PDF export, to that path:
 
 - **Atomically:** the PDF is written to `.<name>.part` next to the path,
   flushed to disk, then renamed over it, so Pyblication never sees a partly

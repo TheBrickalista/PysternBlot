@@ -214,7 +214,10 @@ Go to the **Figure** tab:
 
 ## 8. Export
 
-All export buttons are in the **Figure** tab.
+Every export is in one **Export…** dialog, opened from the **Figure** tab or
+the **Original Image** tab. Choose what the export is for on the left; each
+export on the right says what it is for and what you get. Choosing one closes
+the dialog and asks where to save.
 
 ```{note}
 **8-bit sources:** If any blot was imported from an 8-bit source, a warning will
@@ -224,18 +227,28 @@ submission.
 
 ### Publication figure
 
-| Button | Output |
+Under **Journal submission: figure**, **Presentation / slides** or **Editing
+in a vector app**:
+
+| Export | Output |
 |---|---|
-| **Export PNG** | Raster image — for presentations or preprints |
-| **Export PDF** | Vector — ready for submission |
-| **Export SVG** | Fully editable in Inkscape or Illustrator — recommended for final layout |
+| **Export PNG…** | Raster image — e.g. for slides, posters or preprints |
+| **Export PDF…** | Vector, text kept as text — for submission or editing |
+| **Export SVG…** | Fully editable in a vector app (e.g. Inkscape, Illustrator) |
+| **Export EPS…** | Vector, text converted to outlines — for journals that require EPS |
+
+Which formats a journal accepts varies: check the journal's author guidelines.
 
 ### Integrity reports
 
-| Button | Output |
+Under **Audit / review** (the integrity report is also under **Journal
+submission: supporting files**, with the blot transparency PDF and all source
+files):
+
+| Export | Output |
 |---|---|
-| **Export Integrity Report** | JSON + HTML provenance record — SHA-256 hashes, crop coordinates, levels (per channel for NIR blots), operation log, and bit-depth and lossy-source flags |
-| **Export Detailed Report** | Extended version with full per-operation detail |
+| **Export Integrity Report…** | JSON + HTML provenance record — SHA-256 hashes, crop coordinates, levels (per channel for NIR blots), operation log, and bit-depth and lossy-source flags |
+| **Export Detailed Report…** | Extended version with full per-operation detail |
 
 ### Original image with markers (required by most journals)
 
@@ -244,19 +257,19 @@ instrument output to the finished figure:
 
 | Level | What it is | Where to export it |
 |---|---|---|
-| **Source file** | The exact bytes imported from the instrument — untouched, no display settings, no annotations, not even a format conversion. SHA-256 verified against the stored asset on every export. | **Original Image** tab |
-| **Annotated context TIFF** | The original image rendered with the *current* display settings (levels, gamma, rotation, invert) applied, with the crop rectangle and MW markers burned in — useful for reviewers who want to see the whole source alongside what was cropped for the figure. | **Original Image** tab |
-| **Published panel** | The final composed figure (PNG/PDF/SVG), described above. | **Figure** tab |
+| **Source file** | The exact bytes imported from the instrument — untouched, no display settings, no annotations, not even a format conversion. SHA-256 verified against the stored asset on every export. | **Export…** → **Original images** |
+| **Annotated context TIFF** | The original image rendered with the *current* display settings (levels, gamma, rotation, invert) applied, with the crop rectangle and MW markers burned in — useful for reviewers who want to see the whole source alongside what was cropped for the figure. | **Export…** → **Original images** |
+| **Published panel** | The final composed figure (PNG/PDF/SVG/EPS), described above. | **Export…** → **Journal submission: figure** |
 
-In the **Original Image** tab:
+Under **Original images** (where **Export…** opens from the Original Image tab):
 
-| Button | Output |
+| Export | Output |
 |---|---|
-| **Export Zone + Legend** | The selected zone of the original, exported as a 2x PNG with the panel legend drawn above it and MW markers on the chosen side |
-| **Export Annotated Context TIFF** | Current blot's image with the current display settings applied and the crop rectangle and MW markers burned in |
-| **Export All Annotated Context** | All blots in the project exported in one step |
-| **Export Source File** | Current blot's source file, copied byte for byte with no display settings, annotations, or format conversion applied |
-| **Export All Source Files** | Every blot's source file exported in one step, each verified independently |
+| **Export Zone + Legend…** | The selected zone of the original, exported as a 2x PNG with the panel legend drawn above it and MW markers on the chosen side |
+| **Export Annotated Context TIFF…** | Current blot's image with the current display settings applied and the crop rectangle and MW markers burned in |
+| **Export All Annotated Context…** | All blots in the project exported in one step |
+| **Export Source File…** | Current blot's source file, copied byte for byte with no display settings, annotations, or format conversion applied |
+| **Export All Source Files…** | Every blot's source file exported in one step, each verified independently |
 
 ```{note}
 The legend export zone is an optional selection rectangle you enable from the

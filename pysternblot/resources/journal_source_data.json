@@ -1,0 +1,211 @@
+{
+  "schema": 1,
+  "legend": {
+    "purpose": "What each journal asks for the original (uncropped) blot and gel images behind a figure. PysternBlot exports one panel at a time; these profiles say how the user assembles the panels' files for the journal. Nothing here is claimed for any journal not listed.",
+    "delivery": "manuscript = one file for all figures of the manuscript; figure = one file per figure; figure_zip = one zipped folder per figure (raw originals and labelled pages)",
+    "final_name": "fixed = a name whatever the figure; otherwise templates per kind of figure, {n} = figure number, {m} = figure-supplement number; null = no name set by the journal",
+    "size_limit_mb": "as the journal states it (MB); null = none stated; size_limit_scope says what it covers",
+    "sources": "every profile cites where it comes from and when it was checked; the date of an archived copy is that copy's date"
+  },
+  "profiles": [
+    {
+      "id": "jcs",
+      "name": "Journal of Cell Science",
+      "publisher": "The Company of Biologists",
+      "journals": ["Journal of Cell Science"],
+      "delivery": "manuscript",
+      "accepted_formats": ["PDF", "TIFF"],
+      "final_name": {"fixed": "Blot transparency", "note": "title of the supplementary figure"},
+      "upload_as": "Supplementary figure titled “Blot transparency”",
+      "required_labels": [
+        "Molecular-weight markers",
+        "The figure each blot belongs to"
+      ],
+      "size_limit_mb": 50,
+      "size_limit_scope": "all supplementary data",
+      "timing": "Not stated on the page",
+      "asks": "Strongly recommended, not a requirement: one supplementary figure titled “Blot transparency”, a single PDF or TIFF with the full, uncropped blots (or a substantial portion) showing where the bands in the figures come from, with molecular-weight markers, referring back to the figures. It does not count towards the supplementary-figure limit.",
+      "what_to_do": "Combine the pages of all panels into one PDF (or TIFF), in figure order, and upload it as the “Blot transparency” supplementary figure.",
+      "notes": [],
+      "requires_sources": false,
+      "sources": [
+        {"url": "https://journals.biologists.com/jcs/pages/manuscript-prep", "checked": "2026-12-14"}
+      ]
+    },
+    {
+      "id": "plos",
+      "name": "PLOS",
+      "publisher": "PLOS",
+      "journals": ["PLOS ONE", "PLOS Biology", "other PLOS journals"],
+      "delivery": "manuscript",
+      "accepted_formats": ["PDF"],
+      "final_name": {"fixed": "S1_raw_images"},
+      "upload_as": "Supporting information file",
+      "required_labels": [
+        "Loading order",
+        "Sample identities",
+        "Capture method",
+        "The figure panel each image produced",
+        "Molecular-weight markers",
+        "Omitted lanes marked with an X",
+        "Labels must not cover the data"
+      ],
+      "size_limit_mb": 20,
+      "size_limit_scope": "one file covering all figures",
+      "timing": "During review or before acceptance",
+      "asks": "One PDF named S1_raw_images with the original images of all blots and gels in the main and supplementary figures (or a deposit in a repository with a DOI). Each image labelled with loading order, sample identities, capture method, the figure panel it produced and molecular-weight markers; omitted lanes marked with an X; labels must not cover the data.",
+      "what_to_do": "Combine the pages of all panels into one PDF named S1_raw_images, in figure order. If lanes shown on these pages were left out of the figure, mark them with an X. Add any labels the pages lack, without covering the data.",
+      "notes": [
+        "The capture method is printed on a page only when the source file carries acquisition metadata; otherwise add it."
+      ],
+      "requires_sources": false,
+      "sources": [
+        {"url": "https://journals.plos.org/globalpublichealth/s/figures", "checked": "2026-10-25",
+         "note": "Archived copy dated 2026-10-25"},
+        {"url": "https://journals.plos.org/plosone/s/data-availability", "checked": "2026-12-15"}
+      ]
+    },
+    {
+      "id": "rup",
+      "name": "JCB, JEM and JHI",
+      "publisher": "Rockefeller University Press",
+      "journals": ["Journal of Cell Biology", "Journal of Experimental Medicine", "Journal of Human Immunity"],
+      "delivery": "figure",
+      "accepted_formats": ["PDF"],
+      "final_name": {"main": "SourceDataF{n}", "supplementary": "SourceDataFS{n}"},
+      "upload_as": "Figure Source Data",
+      "required_labels": [
+        "Lanes labelled as in the figure",
+        "Cropped region boxed",
+        "Molecular-weight standards labelled",
+        "Aim for at least 300 dpi (the page: ‘endeavor to retain a minimum resolution of 300 dpi’)"
+      ],
+      "size_limit_mb": null,
+      "size_limit_scope": null,
+      "timing": "With the revised manuscript",
+      "asks": "One PDF per figure with the full, uncropped blots of that figure, named SourceDataF# for a main figure or SourceDataFS# for a supplementary figure (letters and numbers only), uploaded as “Figure Source Data”. Lanes labelled as in the figure, the cropped region boxed, molecular-weight standards labelled, aiming for at least 300 dpi.",
+      "what_to_do": "Combine the pages of every panel of this figure into one PDF named {final_name}.pdf and upload it as “Figure Source Data”.",
+      "notes": [
+        "Each image is embedded at its own pixel size; check that it reaches 300 dpi at the size you place it.",
+        "Source data must not be uploaded as supplemental figure files."
+      ],
+      "requires_sources": false,
+      "sources": [
+        {"url": "https://rupress.org/jcb/pages/submission-guidelines", "checked": "2026-12-14"},
+        {"url": "https://rupress.org/jem/pages/submission-guidelines", "checked": "2026-12-15"},
+        {"url": "https://rupress.org/jhi/pages/submission-guidelines", "checked": "2026-12-15"}
+      ]
+    },
+    {
+      "id": "nature",
+      "name": "Nature Portfolio",
+      "publisher": "Springer Nature",
+      "journals": ["Nature", "Nature Communications", "Nature Ecology & Evolution", "other Nature Portfolio journals"],
+      "delivery": "figure",
+      "accepted_formats": ["PDF", "ZIP"],
+      "final_name": null,
+      "upload_as": null,
+      "required_labels": [
+        "Raw images in the order of the figure, labelled"
+      ],
+      "size_limit_mb": null,
+      "size_limit_scope": null,
+      "timing": "With the final accepted version",
+      "asks": "Raw images for each figure, in the order they appear in the figure and labelled, with contrast, exposure and dimensions matching the figure as closely as possible. The form varies by journal: e.g. Nature Ecology & Evolution asks for one PDF per figure noting the linked figure; Nature Communications for a source data file per figure or a zipped folder.",
+      "what_to_do": "Check your journal's final-submission instructions, then combine the pages of every panel of each figure as they ask (e.g. one PDF per figure).",
+      "notes": [
+        "Requirements differ between Nature Portfolio journals: check your journal's final-submission instructions.",
+        "The nature.com pages cited may ask you to sign in before showing them."
+      ],
+      "requires_sources": false,
+      "sources": [
+        {"url": "https://www.nature.com/authors/policies/image.html", "checked": "2026-12-15"},
+        {"url": "https://www.nature.com/natecolevol/submission-guidelines/aip-and-formatting", "checked": "2026-12-15"},
+        {"url": "https://www.nature.com/ncomms/submit/how-to-submit", "checked": "2026-12-15"},
+        {"url": "https://research-figure-guide.nature.com/figures/image-integrity", "checked": "2026-12-15"}
+      ]
+    },
+    {
+      "id": "cellmet",
+      "name": "Cell Metabolism",
+      "publisher": "Cell Press",
+      "journals": ["Cell Metabolism"],
+      "delivery": "manuscript",
+      "accepted_formats": ["PDF"],
+      "final_name": {"fixed": "Data S1 - Source Data"},
+      "upload_as": "Data S1 - Source Data",
+      "required_labels": [
+        "Region used boxed"
+      ],
+      "size_limit_mb": null,
+      "size_limit_scope": null,
+      "timing": "With the final files",
+      "asks": "One PDF of the uncropped, high-resolution scans of all blots in the main and supplementary figures, zipped with an Excel file of the values behind the graphs, as “Data S1 - Source Data”. Suggested layout: the figure panel on the left, the original scan on the right, the region used boxed.",
+      "what_to_do": "Combine the pages of all panels into one PDF, in figure order, zip it with your Excel file of graph values, and name the zip “Data S1 - Source Data”.",
+      "notes": [
+        "Other Cell Press journals differ (e.g. Molecular Cell asks for a repository deposit): check your journal's instructions.",
+        "PysternBlot does not make the Excel file of graph values.",
+        "These pages show the uncropped membrane with the region boxed, not the figure panel beside it: for the suggested layout, place the panel next to each page.",
+        "The cited instructions PDF blocks automated access; open it in a browser."
+      ],
+      "requires_sources": false,
+      "sources": [
+        {"url": "https://www.cell.com/pb-assets/journals/research/cell-metabolism/responsive/Instructions_on_compiling_Data_S1_files_for_Cell_Metabolism_papers-1647538073100.pdf", "checked": "2026-12-15"}
+      ]
+    },
+    {
+      "id": "elife",
+      "name": "eLife",
+      "publisher": "eLife",
+      "journals": ["eLife"],
+      "delivery": "figure_zip",
+      "accepted_formats": ["ZIP"],
+      "final_name": {"main": "Figure {n}–Source Data 1",
+                     "figure_supplement": "Figure {n}–Figure Supplement {m}–Source Data 1"},
+      "upload_as": "Source data, one zip per figure",
+      "required_labels": [
+        "Relevant bands labelled on the uncropped images"
+      ],
+      "size_limit_mb": 100,
+      "size_limit_scope": "each source data file",
+      "timing": "Not stated in the source",
+      "asks": "Per figure, a zipped folder with the original files of the full, raw, unedited gels or blots and the uncropped gels or blots with the relevant bands labelled, named “Figure N–Source Data 1” (or “Figure N–Figure Supplement M–Source Data 1”), each source data file under 100 MB.",
+      "what_to_do": "Put the source files and the pages of every panel of this figure in one folder, zip it and name the zip “{final_name}”.",
+      "notes": [
+        "From eLife's MDAR checklist, not its author guide: check eLife's current author guidelines."
+      ],
+      "requires_sources": true,
+      "sources": [
+        {"url": "https://cdn.elifesciences.org/articles/99717/elife-99717-mdarchecklist1-v1.docx", "checked": "2026-12-15",
+         "note": "MDAR checklist of one article; not the author guide"}
+      ]
+    },
+    {
+      "id": "jci",
+      "name": "JCI",
+      "publisher": "American Society for Clinical Investigation",
+      "journals": ["The Journal of Clinical Investigation"],
+      "delivery": "manuscript",
+      "accepted_formats": ["PDF", "PPT", "PPTX"],
+      "final_name": null,
+      "upload_as": "A separate file, apart from other supplementary material",
+      "required_labels": [
+        "Each image annotated, e.g. “Full unedited blot/gel for Figure 2B”",
+        "The bands used indicated"
+      ],
+      "size_limit_mb": null,
+      "size_limit_scope": null,
+      "timing": "With the revised manuscript; published if the paper is accepted",
+      "asks": "One file, separate from other supplementary material, with the full, unedited blots and gels, each annotated (e.g. “Full unedited blot/gel for Figure 2B”) and with the bands used indicated. The page asks for a single PDF in one place and lists PDF, PPT or PPTX in another.",
+      "what_to_do": "Combine the pages of all panels into one PDF, in figure order, and upload it as its own file, apart from other supplementary material.",
+      "notes": [
+        "Each page is headed with its figure reference (e.g. “Fig. 2B · row 1 of 3”); add the annotation wording the journal shows if you prefer it.",
+        "JCI Insight is not covered by this source; check its instructions."
+      ],
+      "requires_sources": false,
+      "sources": [
+        {"url": "https://www.jci.org/kiosks/submission-revised", "checked": "2026-12-15"}
+      ]
+    }
+  ]
+}

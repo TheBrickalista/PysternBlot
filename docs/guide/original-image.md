@@ -156,7 +156,8 @@ on the [Legend tab](legend.md) — drawn above it.
   independent rectangle (blue, dashed) over the blot image, resized and moved
   with the same corner/edge drag handles as the crop rectangle. Its position
   and size are stored per blot, separately from the crop.
-- **Export Zone + Legend** — exports the zone as a 2x-scale PNG, with the
+- **Export Zone + Legend** (in **Export…**, under **Original images**) —
+  exports the zone as a 2x-scale PNG, with the
   panel legend drawn above the cropped image. The legend is aligned to the
   **figure crop box**, not to the drawn zone, so captions land over the
   correct lanes regardless of how the zone itself is sized or positioned.
@@ -191,6 +192,12 @@ The **MW markers** checkbox and the side dropdown are enabled only while
 
 ## Exports
 
+**Export…** (next to the legend export zone controls) opens the Export
+dialog on **Original images**, which shows the current blot's name. The
+dialog is shared with the Figure tab and offers every other purpose too; see
+[Exports](figure.md) in the Figure tab guide. **Original images** is
+unavailable while the project has no blot.
+
 Pystern Blot can hand over the original image at three different levels, from raw
 instrument output to the finished figure:
 
@@ -203,7 +210,7 @@ instrument output to the finished figure:
   rectangle and MW markers burned in. Useful for reviewers who want to see the
   whole source alongside what was cropped for the figure.
 - **Published panel** — the final composed figure, exported from the **Figure**
-  tab (PNG/PDF/SVG); see the [Figure tab](figure.md) guide.
+  tab (PNG/PDF/SVG/EPS); see the [Figure tab](figure.md) guide.
 
 ```{warning}
 "Annotated context TIFF" applies whatever display settings (levels, gamma,
@@ -212,7 +219,9 @@ artefact, not the source. If you need the file exactly as the instrument
 produced it, use "Export Source File" / "Export All Source Files" instead.
 ```
 
-| Button | Output |
+Under **Original images** in **Export…**:
+
+| Export | Output |
 |---|---|
 | **Export Zone + Legend** | The selected legend export zone, exported as a 2x-scale PNG with the panel legend drawn above it and MW markers on the chosen side |
 | **Export Annotated Context TIFF** | The current blot's image with the current display settings applied and the crop frame and band markers burned in |

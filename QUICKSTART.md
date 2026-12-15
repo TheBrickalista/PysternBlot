@@ -228,9 +228,8 @@ Which formats a journal accepts varies: check the journal's author guidelines.
 
 ### Integrity reports
 
-Under **Audit / review** (the integrity report is also under **Journal
-submission: supporting files**, with the blot transparency PDF and all source
-files):
+Under **Audit / review** (the integrity report is also under **Original
+data for journals**, with the blot transparency PDF and all source files):
 
 | Export | Output |
 |---|---|

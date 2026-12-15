@@ -8,15 +8,82 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+---
+
+## [1.5.0] — 2026-12-16
+
 ### Added
-- **Integrity report: one record per NIR channel.** The report used to
-  describe an NIR blot through its first channel only. Each NIR blot now
-  lists every channel: its own source file and SHA-256, wavelength, filter,
-  fluorophore, antibody and protein label, the crop it actually uses (its own,
-  or the blot's when it has none, marked as a fallback), its levels, gamma,
-  invert, rotation and flips, and crop-region saturation computed on that
-  channel's own image and crop. The HTML report shows one row per channel
-  under its blot.
+- **Original data for journals.** In **Export…**, the purpose **Original
+  data for journals** prepares the current panel's original data for the
+  journal you choose: Journal of Cell Science, PLOS, JCB/JEM/JHI, Nature
+  Portfolio, Cell Metabolism, eLife, JCI, or Other journal. For each it
+  shows what the journal asks for: the delivery, the final file name, the
+  labels it requires, its size limit and when to send the files, with links
+  to the journal's pages and the date they were checked. **Export for
+  {journal}…** writes the Blot transparency PDF and its integrity report, one
+  PDF and one SVG page per figure row (named from the figure reference, e.g.
+  `Fig2B_row1_GAPDH_uncropped.pdf`), the source files when the journal
+  requires them (eLife) or when you ask, and
+  `<figure>_<journal>_how_to_assemble.txt`, which says how to combine these
+  files with those of the other panels, which final name to use, and lists
+  every file written with its SHA-256. For journals whose final name
+  contains the figure number (JCB/JEM/JHI, eLife), the name is read from the
+  figure reference, or typed when it cannot be read. The message at the end
+  compares this panel's file size with the journal's limit, when it states
+  one; it never blocks the export. PysternBlot exports one panel at a time:
+  you assemble the files of all panels. The journal last chosen is
+  remembered.
+- **Blot transparency PDF.** **Export Blot Transparency…** (in **Export…**,
+  under Original data for journals) writes, in one step, a PDF of the full,
+  uncropped membranes for the Journal of Cell Science "Blot transparency"
+  supplementary figure, which JCS strongly recommends (also usable for
+  Nature's and PLOS's raw-image requirements), and the integrity report it
+  cites (JSON and HTML). The PDF has a cover
+  page (figure reference, project, version, date, the report's SHA-256, the
+  list of pages, and any blot or channel not in the figure) and one page per
+  blot row of the figure: the full membrane as shown in the figure, with its
+  molecular-weight markers, the panel's legend as lane labels, and the
+  region used in the figure outlined in red; and, when the levels are not
+  the defaults or the blot is rotated or flipped, a second "as acquired"
+  view of the full source in its original orientation with linear levels.
+  Lane labels print at 7 pt, smaller when the lanes are narrow, never below
+  4 pt (a note then says they are crowded); without a legend a note says so.
+  On a rotated blot, the parts of the frame outside the source image are
+  shown in light grey on these pages (not in the figure). Each page lists
+  the source file and its SHA-256, a "Captured with" line (instrument,
+  imaging mode, exposure) when the file carries acquisition metadata, the
+  crop, rotation, flips, levels, crop-region saturation and levels
+  clipping, taken from the report. All text uses the panel's font (Arial by
+  default); images are embedded without compression loss. The dialog can
+  also export the byte-exact source files. Every file written is recorded in
+  the project's log with its SHA-256.
+- **Export EPS.** In **Export…**, under Journal submission: figure, EPS
+  writes the final figure as Encapsulated PostScript for journals that ask
+  for or accept EPS (for example JCB or PLOS). The page is the same as the
+  PDF's (the exact panel on a canvas), images are embedded without compression
+  loss at their own pixel size, with the same 8-bit pixels as the PDF, and
+  text is converted to outlines: no fonts are embedded or needed. To edit
+  text later, use the PDF or SVG export. A figure that uses something EPS
+  cannot represent (such as transparency) is refused with a message rather
+  than exported differently. The export is recorded in the project's log
+  with its SHA-256 and listed in the integrity reports.
+- **Figure reference.** A project's panel can now record where it appears
+  in the publication (e.g. "Fig. 2B"), in the new **Figure** field of the
+  Figure tab or in the transparency and journal export dialogs. Each change
+  is recorded in the project's log; the integrity report includes it, and
+  the transparency and journal exports name their files and pages from it.
+  Projects without one open as before.
+- **Integrity report: one record per NIR channel, and more per blot.** The
+  report used to describe an NIR blot through its first channel only. Each
+  NIR blot now lists every channel: its own source file and SHA-256,
+  wavelength, filter, fluorophore, antibody and protein label, the crop it
+  actually uses (its own, or the blot's when it has none, marked as a
+  fallback), its levels, gamma, invert, rotation and flips, and crop-region
+  saturation computed on that channel's own image and crop; the HTML report
+  shows one row per channel under its blot. Each blot record also gives its
+  horizontal and vertical flip, its modality (ECL or NIR fluorescence), its
+  display name and its antibody; in the HTML report a flip is shown next to
+  the rotation when one is set.
 - **Integrity report: JPEG-coded sources are flagged.** A project created
   before JPEG was refused (1.0.0–1.0.2), or imported from a `.pbarchive`, can
   hold a JPEG file or a TIFF with JPEG-compressed pixels. The report now names
@@ -24,115 +91,42 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   intensities carry compression losses and that it is unsuitable for
   quantification; the HTML report shows the warning in red under that blot or
   channel.
-- **Integrity report: flips, modality, display name and antibody.** Each
-  blot record now also gives its horizontal and vertical flip, its modality
-  (ECL or NIR fluorescence), its display name and its antibody. In the HTML
-  report a flip is shown next to the rotation when one is set.
 - **Levels clipping in the integrity report and next to the levels
   controls.** For each ECL blot and NIR channel, the report gives how much of
   the displayed crop is pure white and pure black after levels, gamma and
   invert, how much of it forms solid regions, and how many of those pixels
   were already at full scale or at zero in the source. The HTML report shows
-  this in the Levels cell, amber when solid clipping is present. The same figures appear
-  live beside the white-point control, e.g. "Clipped: 3.1 % white (solid),
-  0.0 % black", amber when solid clipping is present, with the details in its
-  tooltip. The readout is display-only: it changes nothing in the project and
-  adds nothing to the log.
-- **Figure reference.** A project's panel can now record where it appears
-  in the publication (e.g. "Fig. 2B"), in the new **Figure** field of the
-  Figure tab. Each change is recorded in the project's log, and the
-  integrity report includes it. Projects without one open as before.
-- **Blot transparency PDF.** **Export Blot Transparency…** in the Figure tab
-  writes, in one step, a PDF for the Journal of Cell Science "Blot
-  transparency" requirement (also usable for Nature's and PLOS's raw-image
-  requirements) and the integrity report it cites (JSON and HTML). The PDF
-  has a cover page (figure reference, project, version, date, the report's
-  SHA-256, the list of pages, and any blot or channel not in the figure)
-  and one page per blot row of the figure: the full, uncropped membrane as
-  shown in the figure, with its molecular-weight markers and the region used
-  in the figure outlined in red, and, when the levels are not the defaults or
-  the blot is rotated or flipped, a second "as acquired" view of the full
-  source in its original orientation with linear levels. On a rotated
-  blot, the parts of the frame outside the source image are shown in light
-  grey on these pages (not in the figure). Each page lists the
-  source file and its SHA-256, the crop, rotation, flips, levels, crop-region
-  saturation and levels clipping, taken from the report. Images are embedded
-  without compression loss. The dialog can also export the byte-exact source
-  files. Every file written is recorded in the project's log with its
-  SHA-256.
-  The panel's legend is drawn above each membrane as lane labels, aligned
-  with the lanes of the region used in the figure (and on the "as acquired"
-  view when its orientation is the figure's); they print at 7 pt, smaller
-  when the lanes are narrow, never below 4 pt (a note then says they are
-  crowded). Without a legend a note says so. When the source file carries
-  acquisition metadata, a "Captured with" line gives the instrument,
-  imaging mode and exposure. All text on the pages uses the panel's font
-  (Arial by default).
-- **Original data for journals.** In **Export…**, the purpose formerly
-  called "Journal submission: supporting files" is now **Original data for
-  journals**. Choose the journal (Journal of Cell Science, PLOS, JCB/JEM/JHI,
-  Nature Portfolio, Cell Metabolism, eLife, JCI, or Other journal) to see
-  what it asks for: the delivery, the final file name, the labels it
-  requires, its size limit and when to send the files, with links to the
-  journal's pages and the date they were checked. **Export for {journal}…**
-  writes, for the current panel, the Blot transparency PDF and its
-  integrity report, one PDF and one SVG page per figure row (named from the
-  figure reference, e.g. `Fig2B_row1_GAPDH_uncropped.pdf`), the source
-  files when the journal requires them (eLife) or when you ask, and
-  `<figure>_<journal>_how_to_assemble.txt`, which says how to combine these
-  files with those of the other panels, which final name to use, and lists
-  every file written with its SHA-256. For journals whose final name
-  contains the figure number (JCB/JEM/JHI, eLife), the name is read from the
-  figure reference, or typed when it cannot be read. The message at the end
-  compares this panel's file size with the journal's limit, when it states
-  one; it never blocks the export. Every file is recorded in the project's
-  log with its SHA-256 and listed in later integrity reports. PysternBlot
-  exports one panel at a time: you assemble the files of all panels. The
-  journal last chosen is remembered.
-- **Export EPS.** A new **Export EPS** button, next to Export SVG, writes the
-  final figure as Encapsulated PostScript for journals that require EPS (for
-  example JCB or PLOS). The page is the same as the PDF's (the exact panel on
-  a canvas), images are embedded without compression loss at their own pixel
-  size, with the same 8-bit pixels as the PDF, and text is converted to
-  outlines: no fonts are embedded or needed. To edit text later, use the PDF
-  or SVG export. A figure that uses something EPS cannot represent (such as
-  transparency) is refused with a message rather than exported differently.
-  The export is recorded in the project's log with its SHA-256 and listed in
-  the integrity reports.
+  this in the Levels cell, amber when solid clipping is present. The same
+  figures appear live beside the white-point control, e.g. "Clipped: 3.1 %
+  white (solid), 0.0 % black", amber when solid clipping is present, with
+  the details in its tooltip. The readout is display-only: it changes
+  nothing in the project and adds nothing to the log.
 
 ### Changed
+- **One Export… dialog, organised by purpose.** The export buttons on the
+  Figure and Original Image tabs are replaced by one **Export…** button on
+  each tab. Both open the same dialog, which lists what an export is for:
+  Journal submission: figure; Original data for journals; Presentation /
+  slides; Editing in a vector app; Audit / review; and Original images. For
+  each purpose it shows the exports, each with what it is for and what you
+  get. From the Figure tab the dialog opens on Journal submission: figure,
+  which shows the canvas and has a **Canvas…** button. From the Original
+  Image tab it opens on Original images, which names the current blot and is
+  unavailable when the project has no blot. The dialog remembers the last
+  purpose chosen from each tab. Choosing an export closes the dialog and runs
+  the same export as before, with the same file dialogs, checks, records and
+  messages. The legend export zone, MW markers and side controls, Canvas…,
+  Refresh and Outline stay in their tabs. Library exports are unchanged.
+- **Integrity report schema v4.** The reports are now
+  `pysternblot.integrity_report.v4` and
+  `pysternblot.detailed_integrity_report.v4`. Every v3 field is kept with the
+  same meaning; v4 only adds fields (see Compatibility).
 - **"No saturation" says what was measured.** Where the integrity report
   said "None." for a source or crop region without saturated pixels, it now
   says e.g. "none (max 11,429 of 65,535)": the highest value found and the
   full scale. Every other saturation message is unchanged.
-- **Integrity report schema v4.** The reports are now
-  `pysternblot.integrity_report.v4` and
-  `pysternblot.detailed_integrity_report.v4`. Every v3 field is kept with the
-  same meaning and value; v4 only adds fields.
-- **One Export… dialog, organised by purpose.** The twelve export buttons on
-  the Figure and Original Image tabs are replaced by one **Export…** button on
-  each tab. Both open the same dialog, which lists what an export is for:
-  Journal submission: figure; Journal submission: supporting files;
-  Presentation / slides; Editing in a vector app; Audit / review; and
-  Original images. For each purpose it shows the exports, each with what it
-  is for and what you get. From the Figure tab the dialog opens on Journal
-  submission: figure, which shows the canvas and has a **Canvas…** button.
-  From the Original Image tab it opens on Original images, which names the
-  current blot and is unavailable when the project has no blot. The dialog
-  remembers the last purpose chosen from each tab. Choosing an export closes
-  the dialog and runs the same export as before, with the same file dialogs,
-  checks, records and messages. The legend export zone, MW markers and side
-  controls, Canvas…, Refresh and Outline stay in their tabs. Library exports
-  are unchanged.
 
 ### Fixed
-- **Integrity reports exported from the Figure tab are recorded with their
-  SHA-256.** **Export Integrity Report** and **Export Detailed Report** now
-  record each JSON and HTML file they write in the project's log with its
-  SHA-256, as every other export does, then save the project. The next
-  integrity report lists these files and shows whether each is still as
-  written or has been changed since. Reports exported by earlier versions
-  were recorded without a hash; they still do not appear among the exports.
 - **Crop-region saturation follows rotation and flips.** The integrity
   report computed crop-region saturation on the unrotated, unflipped source
   rectangle at the crop's position, so for a rotated or flipped blot or NIR
@@ -141,6 +135,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   rotated crop that fall outside the image. Integrity reports generated with
   1.2.0 to 1.4.0 for rotated or flipped blots or NIR channels described a
   different region from the one shown; regenerate them to get the correct values.
+- **Integrity reports exported from the Figure tab are recorded with their
+  SHA-256.** **Export Integrity Report** and **Export Detailed Report** now
+  record each JSON and HTML file they write in the project's log with its
+  SHA-256, as every other export does, then save the project. The next
+  integrity report lists these files and shows whether each is still as
+  written or has been changed since. Reports exported by earlier versions
+  were recorded without a hash; they still do not appear among the exports.
 - **Readable in dark mode.** With the system in dark mode (macOS, Windows,
   or automatic light/dark switching), parts of the interface showed white
   text on white (Preferences, the Display panel of Original Image, the
@@ -172,6 +173,40 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   all scripts and external loads. The report also no longer fails on
   malformed acquisition metadata from an imported archive: an unexpected
   value is shown as text.
+
+### Compatibility
+- **Requirements unchanged:** Python ≥ 3.11 for pip installs; the macOS app
+  needs macOS 15 or later. The declared dependencies are unchanged; the lock
+  moves certifi, pydantic, pydantic-core and pyyaml to newer patch releases.
+  Ghostscript is used only by the EPS rendering tests (required in CI); the
+  app neither needs nor calls it.
+- **Integrity report schemas v4** (`pysternblot.integrity_report.v4`,
+  `pysternblot.detailed_integrity_report.v4`). A v3 consumer must accept the
+  new schema strings; every v3 field keeps its name and meaning. v4 adds,
+  per NIR blot, a `channels` list with one record per channel; per blot,
+  flips, modality, display name and antibody; levels clipping per ECL blot
+  and NIR channel; the JPEG-coding flag; and the panel's figure reference.
+  "No saturation" texts now give the measured maximum. Crop-region
+  saturation values change for rotated or flipped blots and channels (see
+  Fixed).
+- **Project format unchanged** (format 1, or 2 with a canvas). The new
+  optional `panel.figure_reference` and its `figure_reference_changed` log
+  entries need no format bump: 1.4.0 keeps the field as an unknown field
+  when it saves, and the operation-log chain verifies. Projects without it
+  open in 1.5.0 as before.
+- **New export formats in the log** (`export_generated`): `eps`,
+  `integrity_report_json` and `integrity_report_html` (Figure-tab reports,
+  now with their SHA-256), `blot_transparency_pdf`,
+  `blot_transparency_page_pdf`, `blot_transparency_page_svg` and
+  `assembly_instructions_txt`. Integrity reports list them like any other
+  export.
+- **EPS refusals.** EPS export refuses, with a message and without writing a
+  file, a figure that draws with semi-transparency, blend modes, perspective
+  transforms, non-solid fills or lines, or tiled images. PDF, SVG and PNG
+  exports are unaffected.
+- **JPEG inside a TIFF is refused at import only.** Existing projects that
+  hold such a source open as before; the integrity report flags it.
+- **`.pbarchive` files: container unchanged** (manifest `format_version` 2).
 
 ---
 

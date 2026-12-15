@@ -11,8 +11,8 @@ authors:
     orcid: "https://orcid.org/0000-0001-9756-2082"
 repository-code: "https://github.com/TheBrickalista/PysternBlot"
 license: GPL-3.0-only
-version: 1.4.0
-date-released: "2026-12-06"
+version: 1.5.0
+date-released: "2026-12-16"
 doi: 10.5281/zenodo.20185279
 abstract: >
   PysternBlot is a GPLv3 Python GUI application for building
@@ -20,11 +20,16 @@ abstract: >
   lane annotations. It supports ECL chemiluminescence and NIR
   fluorescence imaging (Cytiva Typhoon, LI-COR Odyssey) through
   a 16-bit image pipeline, with tools for image adjustment,
-  cropping, rotation and multi-channel TIFF handling. For
-  provenance it keeps a hash-chained operation log with
-  tamper-evidence verification, generates integrity reports,
-  binds archives to their project state with checksums, and
-  detects clipped (saturated) regions in source images.
+  cropping, rotation and multi-channel TIFF handling, and exports
+  figures as PDF, SVG, EPS and PNG. For provenance it keeps a
+  hash-chained operation log with tamper-evidence verification,
+  generates integrity reports (with per-channel records for NIR
+  blots and levels-clipping measurements), binds archives to
+  their project state with checksums, and detects clipped
+  (saturated) regions in source images. It exports the full,
+  uncropped membranes behind a figure as a Blot transparency PDF,
+  and prepares this original data for specific journals, with
+  per-row pages and instructions for assembling them.
 keywords:
   - western blot
   - bioimaging

@@ -48,8 +48,10 @@ All processing stays in 16-bit throughout, so no dynamic range is lost when you 
 - **Hash-chained operation log** — every entry is cryptographically bound to the one before it; the integrity report shows whether the chain verifies, is unchained (pre-existing project), partially chained, or broken, so accidental corruption is visible without implying more than tamper-evidence
 - **Clipping (saturation) detection** — flags full-scale pixels on import, distinguishing a genuinely saturated band from a harmless dust speck via erosion-based analysis; reported for both the whole image and the current crop region
 - **Byte-exact source file export** — export the original imported file untouched, alongside the existing annotated-context export, with post-copy SHA256 verification
-- **Integrity report** — one-click export of a JSON or HTML report with SHA256 hashes, operation log with chain-verification status, saturation flags, and crop/rotation metadata for every blot and every NIR channel, and a flag on any JPEG-coded source
-- **Export to SVG, PDF, PNG, and 16-bit TIFF** — SVG and PDF preserve text as editable objects for final tweaks in Illustrator or Affinity Designer
+- **Integrity report** — one-click export of a JSON or HTML report with SHA256 hashes, operation log with chain-verification status, saturation flags, levels clipping, and crop/rotation metadata for every blot and every NIR channel, and a flag on any JPEG-coded source
+- **Export to SVG, PDF, EPS, PNG, and 16-bit TIFF** — SVG and PDF preserve text as editable objects for final tweaks in Illustrator or Affinity Designer; EPS, for journals that require it, has text converted to outlines
+- **Blot transparency PDF** — the full, uncropped membrane of every blot and NIR channel in the figure, with molecular-weight markers, lane labels and the region used outlined in red, plus the integrity report it cites (as the Journal of Cell Science "Blot transparency" asks)
+- **Original data for journals** — per-journal exports (Journal of Cell Science, PLOS, JCB/JEM/JHI, Nature Portfolio, Cell Metabolism, eLife, JCI, or another journal): the transparency PDF and report, one PDF and one SVG page per figure row, the source files when needed, and a text file saying how to assemble the panels' files for that journal
 - **Legend export zone** — draw an independent second region on the original image and export it as a PNG with the panel legend and molecular-weight markers drawn above it, for journals that require raw images annotated in context
 - **DNA gel support** *(coming soon)* — the same integrity pipeline extended to agarose gel electrophoresis, with DNA ladder annotation and band tracking
 
@@ -140,21 +142,25 @@ pysternblot/
 ├── render.py               — QGraphicsScene builders for final figure and provenance view
 ├── image_utils.py          — 16-bit and 8-bit image pipeline; bit-depth detection helpers; erosion-based saturation detection; multichannel TIFF loading and encoding detection
 ├── integrity.py            — SHA256 provenance and integrity report generation; operation-log chain and saturation reporting; 8-bit source flagging
+├── transparency.py         — Blot transparency PDF and per-row PDF/SVG pages (uncropped membranes, markers, lane labels)
+├── eps_engine.py           — EPS writer: text as outlines, lossless images, refuses what EPS cannot represent
+├── journal_source_data.py  — Journal profiles for original-data exports (requirements, sources, final file names)
+├── journal_instructions.py — The how_to_assemble.txt and size note of a journal export
 └── ui/
     ├── main_window.py          — Main window, tab layout, display controls; levels sliders adapt to bit depth; Black/White fields are editable QLineEdit; saturation badge
     ├── project_io_mixin.py     — Project create/open/import (with saturation assessment), library archive export/import, project archiving (soft-hide and restore)
     ├── marker_set_mixin.py     — Protein ladder preset editor ("685 / 700" and "785 / 800" per band)
     ├── overlay_ladder_mixin.py — Ladder assignment and kDa annotation
-    ├── export_mixin.py         — PNG/PDF/SVG/TIFF/integrity report export; byte-exact source file export; annotated-context export; pre-export 8-bit warning
+    ├── export_mixin.py         — PNG/PDF/SVG/EPS/TIFF/integrity report export; Blot transparency and journal exports; byte-exact source file export; annotated-context export; pre-export 8-bit warning
     ├── nir_import_dialog.py    — NIR blot import dialog (1 or 2 channel files, Cytiva Typhoon or LI-COR Odyssey)
     ├── legend_tab.py           — Legend editor tab
     ├── widgets.py              — Shared UI widgets
     ├── zoomable_graphics_view.py — Zoomable/pannable graphics view
     └── crop_rect_item.py       — Interactive crop rectangle with Inkscape-style corner and edge handles; generous hit zones for precise grab
-tests/                      — an extensive pytest suite covering models, rendering, provenance, hash-chained operation log, archive integrity and resource limits, saturation detection, 8-bit pipeline, LI-COR import, and crop handle behaviour
+tests/                      — an extensive pytest suite covering models, rendering, provenance, hash-chained operation log, archive integrity and resource limits, saturation detection, 8-bit pipeline, LI-COR import, crop handle behaviour, EPS export, and the Blot transparency and journal exports
 ```
 
-> The test suite is run on every commit and covers models, rendering, provenance, hash-chained operation log verification, archive integrity and resource limits, saturation detection, 8-bit pipeline, LI-COR import, and crop handle behaviour.
+> The test suite is run on every pull request and covers models, rendering, provenance, hash-chained operation log verification, archive integrity and resource limits, saturation detection, 8-bit pipeline, LI-COR import, crop handle behaviour, EPS export, and the Blot transparency and journal exports.
 
 ---
 

@@ -35,9 +35,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   panel, the panel's files go into `Figure 2/2B/` (from "Fig. 2B"; "Fig.
   EV2B" and "Fig. 1E-F" are read too): per figure row, the source file
   renamed by assay and protein (`western GAPDH.tif`, bytes unchanged), the
-  annotated page as PDF and as lossless (LZW) TIFF showing the membrane at
-  the source's own pixel size, and a `README.txt` for the journal; the
-  how-to-assemble file and the combined PDF stay outside, as your records.
+  annotated page as PDF and, instead of SVG, as lossless (LZW) TIFF showing
+  the membrane at the source's own pixel size, and a `README.txt` for the
+  journal; the how-to-assemble file and the combined PDF stay outside, as
+  your records.
   The message at the end compares this panel's file size with the journal's
   limit, when it states one; it never blocks the export. PysternBlot exports
   one panel at a time: you assemble the files of all panels. The journal
@@ -210,6 +211,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `blot_transparency_page_tiff`, `source_data_readme_txt` and
   `assembly_instructions_txt`. Integrity reports list them like any other
   export.
+- **Journal profiles.** The bundled journal catalog (schema 1, read only by
+  PysternBlot) gains the EMBO Press profile, the delivery value
+  `figure_zip_panels` and the final-name kind `expanded_view`. Figure
+  references are stored as typed; "Fig. EV2B" is now read as Expanded View
+  figure 2, panel B, and "Fig. 1E-F" as panels E to F. The project format,
+  the log and the integrity reports are unchanged, apart from the new
+  `journal_profile` value `embo` in export records.
 - **EPS refusals.** EPS export refuses, with a message and without writing a
   file, a figure that draws with semi-transparency, blend modes, perspective
   transforms, non-solid fills or lines, or tiled images. PDF, SVG and PNG

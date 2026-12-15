@@ -2,8 +2,8 @@
   "schema": 1,
   "legend": {
     "purpose": "What each journal asks for the original (uncropped) blot and gel images behind a figure. PysternBlot exports one panel at a time; these profiles say how the user assembles the panels' files for the journal. Nothing here is claimed for any journal not listed.",
-    "delivery": "manuscript = one file for all figures of the manuscript; figure = one file per figure; figure_zip = one zipped folder per figure (raw originals and labelled pages)",
-    "final_name": "fixed = a name whatever the figure; otherwise templates per kind of figure, {n} = figure number, {m} = figure-supplement number; null = no name set by the journal",
+    "delivery": "manuscript = one file for all figures of the manuscript; figure = one file per figure; figure_zip = one zipped folder per figure (raw originals and labelled pages); figure_zip_panels = one zipped folder per figure, one subfolder per panel (PysternBlot writes the panel's subfolder inside the figure folder)",
+    "final_name": "fixed = a name whatever the figure; otherwise templates per kind of figure (main, supplementary, extended_data, figure_supplement, expanded_view), {n} = figure number, {m} = figure-supplement number; null = no name set by the journal",
     "size_limit_mb": "as the journal states it (MB); null = none stated; size_limit_scope says what it covers",
     "sources": "every profile cites where it comes from and when it was checked; the date of an archived copy is that copy's date"
   },
@@ -205,6 +205,44 @@
       "requires_sources": false,
       "sources": [
         {"url": "https://www.jci.org/kiosks/submission-revised", "checked": "2026-12-15"}
+      ]
+    },
+    {
+      "id": "embo",
+      "name": "EMBO Press",
+      "publisher": "EMBO Press (published by Springer Nature)",
+      "journals": ["The EMBO Journal", "EMBO Reports", "EMBO Molecular Medicine", "Molecular Systems Biology"],
+      "delivery": "figure_zip_panels",
+      "accepted_formats": ["ZIP"],
+      "final_name": {"main": "Figure {n}", "expanded_view": "Figure EV{n}",
+                     "note": "name of the figure folder and of its zip"},
+      "upload_as": "Figure Source Data File (one .zip per figure)",
+      "required_labels": [
+        "How the blot was cropped or otherwise edited for the figure",
+        "Molecular-weight ladder",
+        "Lane names",
+        "Protein names"
+      ],
+      "size_limit_mb": 300,
+      "size_limit_scope": "all source data files (total)",
+      "timing": "With the revised manuscript (final revision upload stage)",
+      "asks": "One .zip file per figure, labelled with the figure number, with one subfolder per figure panel; files labelled with the assay and the biological entity measured (e.g. “western actin”), with a README text file if needed. Imaging data in a common format that does not change the resolution or alter the image (TIFF recommended). For western blots, how each blot was cropped or otherwise edited for the figure, annotated with the molecular-weight ladder, lane names and protein names. Source data under 300 MB in total are uploaded with the revised manuscript; larger ones go to a public repository.",
+      "what_to_do": "Put the panel folders of every panel of this figure into the figure folder “{final_name}”, zip it, name the zip “{final_name}.zip” and upload it with the revised manuscript as a “Figure Source Data File”.",
+      "notes": [
+        "Fill in the EMBO Press Source Data Checklist (https://www.embopress.org/pb-assets/embo-site/EMBOpress_Source_Data_Checklist.xlsx) and upload it as a “Related Manuscript File”: it must be submitted with the revised manuscript.",
+        "Source data over 300 MB in total go to a public repository, ideally specific to the data type (microscopy: BioImage Archive, folders in the same hierarchy, not zipped); give its accession number in the Data availability section.",
+        "Source data for ‘EV’ figures are encouraged, not mandatory.",
+        "Replicates are encouraged: add a subfolder in the panel folder, with each file named as the data shown in the figure plus “replicate”. PysternBlot does not export replicates: add them by hand.",
+        "Closely related panels may share one subfolder (e.g. “1E-F”).",
+        "The FAQ names the upload type “Figure Source Data File” (FAQ 5) and also ‘related manuscript file’ (FAQ 15); PysternBlot follows FAQ 5.",
+        "Life Science Alliance, also published by EMBO Press, has its own author guidelines and is not covered."
+      ],
+      "requires_sources": true,
+      "sources": [
+        {"url": "https://resource-cms.springernature.com/springer-cms/rest/v1/content/27825826/data/v1", "checked": "2026-12-15",
+         "note": "Source Data Submission Guidelines: FAQ, updated 3 April 2025"},
+        {"url": "https://www.embo.org/embo-press/", "checked": "2026-12-15",
+         "note": "the journals; all figures underpinned by published source data"}
       ]
     }
   ]

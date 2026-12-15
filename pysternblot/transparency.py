@@ -47,12 +47,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QMarginsF, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QMarginsF, QPoint, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetricsF,
     QImage,
+    QImageWriter,
     QPageLayout,
     QPageSize,
     QPainter,
@@ -65,6 +66,7 @@ from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene
 
 from .image_utils import crop_window_source_corners, displayed_source_mask
 from .integrity import _levels_clipping_line, _saturation_crop_message
+from .journal_instructions import GREEK_NAMES
 from .models import Blot, BlotChannel, DisplaySettings, Project
 from .render import (
     NATURAL,
@@ -606,6 +608,14 @@ class _Page:
         self.width, self.height = width, height
         self.left, self.right = MARGIN_PT, width - MARGIN_PT
         self.y = MARGIN_PT
+        # The native-scale TIFF (_write_row_tiff): each view's own fitted
+        # scale is recorded in `scales`; `forced_scale` (pt per image pixel)
+        # replaces it, and `snap` (device pixels per pt) puts each image on
+        # whole device pixels. None: the PDF and SVG layout, unchanged.
+        self.scales: list[float] = []
+        self.forced_scale: float | None = None
+        self.snap: float | None = None
+        self.placed: list[QPoint] = []      # each image's top-left, device pixels
 
     def font(self, size: float, *, bold: bool = False) -> QFont:
         return _font(self.family, size, bold=bold)
@@ -697,11 +707,19 @@ def _view_layout(page: _Page, view: MembraneView, box: QRectF) -> ViewLayout:
         if not legend.crowded or CROWDED_LANE_LABELS_NOTE in notes:
             break
         notes.append(CROWDED_LANE_LABELS_NOTE)
+    page.scales.append(scale)
+    if page.forced_scale is not None:       # never larger than the fitted scale
+        scale = page.forced_scale
+        if lanes:
+            legend = build_lane_legend(view.legend_project, view.lane_crop[1] * scale)
     w = iw * scale
     left_gutter = gutter if view.marker_side != "right" else 0.0
     ix = box.left() + left_gutter + (avail.width() - w) / 2.0
+    iy = y + reserve
+    if page.snap is not None:               # the image on whole device pixels
+        ix, iy = round(ix * page.snap) / page.snap, round(iy * page.snap) / page.snap
     origin_x = ix + view.lane_crop[0] * scale if legend is not None else 0.0
-    return ViewLayout(y, ix, y + reserve, scale, legend, origin_x, notes)
+    return ViewLayout(y, ix, iy, scale, legend, origin_x, notes)
 
 
 def _draw_view(page: _Page, view: MembraneView, box: QRectF) -> None:
@@ -716,7 +734,16 @@ def _draw_view(page: _Page, view: MembraneView, box: QRectF) -> None:
                           bottom=iy - LANE_LABEL_GAP_PT)
     tick, gap = 6.0, 2.0
     target = QRectF(ix, iy, w, h)
-    p.drawImage(target, view.image)          # embedded at its own pixel size
+    if page.snap is not None:
+        # Native-scale TIFF: one device pixel per image pixel, copied as is.
+        p.save()
+        p.resetTransform()
+        at = QPoint(round(ix * page.snap), round(iy * page.snap))
+        page.placed.append(at)
+        p.drawImage(at, view.image)
+        p.restore()
+    else:
+        p.drawImage(target, view.image)      # embedded at its own pixel size
     p.setPen(QPen(QColor("#9ca3af"), 0.5))
     p.setBrush(Qt.NoBrush)
     p.drawRect(target)
@@ -914,12 +941,7 @@ def _begin(device, path: str | Path, what: str) -> QPainter:
 # Per-row pages: one PDF and one SVG per figure row, to assemble
 # ---------------------------------------------------------------------------
 
-_GREEK = {
-    "α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ε": "epsilon", "ζ": "zeta",
-    "η": "eta", "θ": "theta", "ι": "iota", "κ": "kappa", "λ": "lambda", "μ": "mu",
-    "ν": "nu", "ξ": "xi", "ο": "omicron", "π": "pi", "ρ": "rho", "σ": "sigma", "ς": "sigma",
-    "τ": "tau", "υ": "upsilon", "φ": "phi", "χ": "chi", "ψ": "psi", "ω": "omega",
-}
+_GREEK = GREEK_NAMES
 NAME_PART_MAX = 40
 
 
@@ -984,7 +1006,74 @@ def row_page_footer(report_json_name: str, report_json_sha256: str,
 class RowPage:
     row: TransparencyRow
     pdf: Path
-    svg: Path
+    svg: Path | None
+    tiff: Path | None = None
+
+
+TIFF_MAX_PX = 32_767     # the longest side of the annotated TIFF
+_DPM_72 = round(72 / 0.0254)   # dots per metre: 72 dpi, 1 device pixel = 1 pt
+
+
+def _tiff_canvas(width: int, height: int) -> QImage:
+    image = QImage(width, height, QImage.Format_RGB32)
+    image.fill(Qt.white)
+    image.setDotsPerMeterX(_DPM_72)            # text measured in pt, as on the PDF
+    image.setDotsPerMeterY(_DPM_72)
+    return image
+
+
+def tiff_page_scale(row: TransparencyRow, views: list[MembraneView],
+                    figure_reference: str | None, extra: list[tuple[str, str]],
+                    family: str) -> float:
+    """Device pixels per pt that put every view's image on the page at one
+    device pixel per image pixel: the inverse of the smallest scale the PDF
+    page fits a view at (the views then share that scale)."""
+    width, height = _a4_landscape_pt()
+    scratch = _tiff_canvas(round(width), round(height))
+    painter = _begin(scratch, "the annotated TIFF", "TIFF")
+    page = _Page(painter, scratch, width, height, family=family)
+    try:
+        _draw_row_page(page, row, views, figure_reference, extra)
+    finally:
+        painter.end()
+    return 1.0 / min(page.scales)
+
+
+def _write_row_tiff(path: Path, row: TransparencyRow, views: list[MembraneView],
+                    figure_reference: str | None, extra: list[tuple[str, str]],
+                    family: str) -> list[QPoint]:
+    """The row's page as an RGB TIFF (LZW): the PDF page's layout, scaled so
+    that each membrane image falls on one device pixel per image pixel (no
+    resampling); text, lines and margins keep the page's proportions. Its
+    resolution makes it print at the PDF's A4 size. Raises ValueError when a
+    side would exceed TIFF_MAX_PX, OSError when it cannot be written.
+    Returns where each view's image is, in TIFF pixels (top-left)."""
+    k = tiff_page_scale(row, views, figure_reference, extra, family)
+    width, height = _a4_landscape_pt()
+    w_px, h_px = round(width * k), round(height * k)
+    if max(w_px, h_px) > TIFF_MAX_PX:
+        raise ValueError(
+            f"The annotated TIFF of row {row.number} would be {w_px} × {h_px} px, more than "
+            f"{TIFF_MAX_PX:,} px a side, to show the membrane at its own pixel size.")
+    image = _tiff_canvas(w_px, h_px)
+    painter = _begin(image, path, "TIFF")
+    try:
+        painter.scale(k, k)
+        page = _Page(painter, image, width, height, family=family)
+        page.forced_scale, page.snap = 1.0 / k, k
+        _draw_row_page(page, row, views, figure_reference, extra)
+    finally:
+        painter.end()
+    placed = list(page.placed)
+    out = image.convertToFormat(QImage.Format_RGB888)
+    dpm = round(72 * k / 0.0254)
+    out.setDotsPerMeterX(dpm)
+    out.setDotsPerMeterY(dpm)
+    writer = QImageWriter(str(path), b"tiff")
+    writer.setCompression(1)                   # Qt's TIFF plugin: 1 = LZW
+    if not writer.write(out):
+        raise OSError(f"Could not write the TIFF:\n{path}\n{writer.errorString()}")
+    return placed
 
 
 def _a4_landscape_pt() -> tuple[float, float]:
@@ -1002,8 +1091,13 @@ def write_row_pages(
     report_json_name: str,
     report_json_sha256: str,
     exported_utc: str,
+    stems: list[str] | None = None,
+    svg: bool = True,
+    tiff: bool = False,
 ) -> list[RowPage]:
-    """One PDF and one SVG per figure row, named row_page_stem(base, row),
+    """One PDF and one SVG per figure row, named row_page_stem(base, row)
+    (or `stems`, one per row; then `base` is unused); without the SVG when
+    svg is False; with the native-scale TIFF (_write_row_tiff) when tiff,
     each the combined PDF's page for that row (same text, same views, same
     images embedded losslessly at their own pixel size) plus the line citing
     the report. Raises ValueError with no rows, OSError if a file cannot be
@@ -1016,12 +1110,14 @@ def write_row_pages(
     extra = [row_page_footer(report_json_name, report_json_sha256, exported_utc)]
     folder = Path(folder)
     out = []
+    if stems is not None and len(stems) != len(rows):
+        raise ValueError("One page name per figure row is needed.")
     for row in rows:
         views = build_row_views(project, workspace, row)
-        stem = row_page_stem(base, row)
+        stem = row_page_stem(base, row) if stems is None else stems[row.number - 1]
         title = (f"Blot transparency — {figure_reference or report['project']['name']} — "
                  f"row {row.number} of {row.total}")
-        pdf, svg = folder / f"{stem}.pdf", folder / f"{stem}.svg"
+        pdf, svg_path = folder / f"{stem}.pdf", folder / f"{stem}.svg"
 
         writer = _pdf_writer(pdf, title, report)
         painter = _begin(writer, pdf, "PDF")
@@ -1032,21 +1128,28 @@ def write_row_pages(
         finally:
             painter.end()
 
+        tiff_path = None
+        if tiff:
+            tiff_path = folder / f"{stem}.tif"
+            _write_row_tiff(tiff_path, row, views, figure_reference, extra, family)
+        if not svg:
+            out.append(RowPage(row, pdf, None, tiff_path))
+            continue
         width, height = _a4_landscape_pt()
         generator = QSvgGenerator()
-        generator.setFileName(str(svg))
+        generator.setFileName(str(svg_path))
         generator.setSize(QSize(round(width), round(height)))
         generator.setViewBox(QRectF(0, 0, width, height))
         generator.setResolution(72)                   # 1 user unit = 1 pt
         generator.setTitle(title)
         generator.setDescription(f"PysternBlot {report['pysternblot_version']}")
-        painter = _begin(generator, svg, "SVG")
+        painter = _begin(generator, svg_path, "SVG")
         try:
             _draw_row_page(_Page(painter, generator, width, height, family=family),
                            row, views, figure_reference, extra)
         finally:
             painter.end()
-        if not svg.is_file():
-            raise OSError(f"Could not write the SVG:\n{svg}")
-        out.append(RowPage(row, pdf, svg))
+        if not svg_path.is_file():
+            raise OSError(f"Could not write the SVG:\n{svg_path}")
+        out.append(RowPage(row, pdf, svg_path, tiff_path))
     return out

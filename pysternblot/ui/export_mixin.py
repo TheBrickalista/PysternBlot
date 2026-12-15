@@ -51,10 +51,17 @@ from ..models import CropTemplate
 from ..physical_scale import native_crop_size
 from ..storage import sha256_file
 from ..journal_instructions import (
+    NOT_TIFF_TEXT,
+    SOURCE_DATA_README,
     OnPages,
+    ReadmeRow,
     WrittenFile,
     instructions_filename,
     instructions_text,
+    is_tiff,
+    panel_file_stems,
+    readme_text,
+    safe_file_name,
     size_note,
 )
 from ..journal_source_data import load_catalog
@@ -63,6 +70,8 @@ from ..transparency import (
     figure_reference_base,
     figure_rows,
     legend_has_rows,
+    row_footer,
+    row_header,
     row_page_stems,
     write_blot_transparency_pdf,
     write_row_pages,
@@ -1312,14 +1321,15 @@ class _ExportMixin:
             return _nir_channel_path(base, ch.channel_index, ch.wavelength_nm)
         return str(Path(folder) / f"{basename}_source{src_path.suffix or '.bin'}")
 
-    def _export_source_rows(self, folder, rows) -> list[str]:
+    def _export_source_rows(self, folder, rows, dests=None) -> list[str]:
         """Copy the source of each (blot, channel or None) byte for byte into
-        folder, verified, each logged as source_asset_exported. Returns the
-        written paths. The caller saves."""
+        folder (or to dests, one path per row), verified, each logged as
+        source_asset_exported. Returns the written paths. The caller saves."""
         written = []
-        for blot, ch in rows:
+        for i, (blot, ch) in enumerate(rows):
             sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
-            dest = self._source_export_dest(folder, blot, ch)
+            dest = (self._source_export_dest(folder, blot, ch) if dests is None
+                    else str(dests[i]))
             try:
                 _copy_verified_source_asset(self.workspace, sha, dest)
             except Exception as e:
@@ -1341,6 +1351,28 @@ class _ExportMixin:
     # Blot transparency (transparency.py): the PDF and the integrity report
     # it cites, written together.
     # ------------------------------------------------------------------
+
+    def _source_extension(self, blot, ch) -> str:
+        """The extension the source was imported with (as written, e.g.
+        ".TIF"), else the stored file's, else ".bin"."""
+        sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
+        asset = self.current_project.assets.get(sha)
+        original = asset.original_source_path if asset else None
+        return ((Path(original).suffix if original else "")
+                or self.workspace.asset_original_file(sha).suffix or ".bin")
+
+    def _panel_folder_paths(self, panel_dir: Path) -> list[dict]:
+        """Per figure row, the files a journal that wants one subfolder per
+        panel gets (EMBO Press): {"source", "pdf", "tiff"}, named from the
+        row's label (journal_instructions.panel_file_stems)."""
+        rows = _render_rows(self.current_project)
+        out = []
+        for stem, (blot, ch) in zip(panel_file_stems(rows), rows, strict=True):
+            out.append({"source": panel_dir / f"{stem}{self._source_extension(blot, ch)}",
+                        "pdf": panel_dir / f"{stem} annotated.pdf",
+                        "tiff": panel_dir / f"{stem} annotated.tif",
+                        "stem": stem})
+        return out
 
     def _blot_transparency_problem(self) -> str | None:
         """Why there is nothing to export, or None."""
@@ -1510,14 +1542,33 @@ class _ExportMixin:
         if not folder or not Path(folder).is_dir():
             QMessageBox.information(self, title, f"Not a folder:\n{folder}")
             return
+        panel_dir = None
+        if profile.delivery == "figure_zip_panels":
+            # Folder names readable on macOS and Windows.
+            final_name = safe_file_name(final_name)
+            panel = safe_file_name(dialog.panel_folder())
+            if not final_name or not panel:
+                QMessageBox.information(
+                    self, title, "The figure folder and the panel folder need a name.")
+                return
+            panel_dir = Path(folder) / final_name / panel
 
         # One confirmation for every file this export would replace.
         base = figure_reference_base(figure_reference, self._blot_transparency_base())
         targets = list(self._blot_transparency_paths(folder, base).values())
-        for stem in row_page_stems(self.current_project, base):
-            targets += [Path(folder) / f"{stem}.pdf", Path(folder) / f"{stem}.svg"]
         targets.append(Path(folder) / instructions_filename(base, profile))
-        if include_sources:
+        if panel_dir is not None:
+            try:
+                for paths in self._panel_folder_paths(panel_dir):
+                    targets += [paths["source"], paths["pdf"], paths["tiff"]]
+            except OSError as e:          # a stored source missing from the workspace
+                QMessageBox.critical(self, title, str(e))
+                return
+            targets.append(panel_dir / SOURCE_DATA_README)
+        else:
+            for stem in row_page_stems(self.current_project, base):
+                targets += [Path(folder) / f"{stem}.pdf", Path(folder) / f"{stem}.svg"]
+        if include_sources and panel_dir is None:
             try:
                 targets += [Path(self._source_export_dest(folder, b, ch))
                             for b, ch in _render_rows(self.current_project)]
@@ -1529,25 +1580,28 @@ class _ExportMixin:
             answer = QMessageBox.question(
                 self, "Replace files?",
                 "These files already exist in the folder and will be replaced:\n\n"
-                + "\n".join(p.name for p in existing) + "\n\nReplace them?",
+                + "\n".join(p.relative_to(folder).as_posix() for p in existing)
+                + "\n\nReplace them?",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )
             if answer != QMessageBox.Yes:
                 return
 
         self._run_original_data_export(profile, figure_reference, final_name, folder,
-                                       include_sources, base)
+                                       include_sources, base, panel_dir=panel_dir)
 
     def _run_original_data_export(self, profile, figure_reference: str,
                                   final_name: str | None, folder, include_sources: bool,
-                                  base: str) -> dict | None:
+                                  base: str, panel_dir: Path | None = None) -> dict | None:
         """The transparency export (no message of its own), then the row
         pages and the instructions, each file logged; then a save and one
-        message. Returns {"files": [Path, ...], "instructions": Path,
+        message. With panel_dir (a journal that wants one subfolder per
+        panel), the panel's files go there instead (_write_panel_folder).
+        Returns {"files": [Path, ...], "instructions": Path,
         "size_note": str | None}, or None after saying why it stopped."""
         error_title = "Original data export error"
         done = self._run_blot_transparency_export(
-            figure_reference, folder, include_sources,
+            figure_reference, folder, include_sources and panel_dir is None,
             announce=False, base=base, error_title=error_title)
         if done is None:
             return None
@@ -1558,45 +1612,23 @@ class _ExportMixin:
         files = [WrittenFile(done["pdf"].name, "Blot transparency PDF", done["pdf_sha256"]),
                  WrittenFile(done["json"].name, "integrity report (JSON)", done["json_sha256"]),
                  WrittenFile(done["html"].name, "integrity report (HTML)", done["html_sha256"])]
-        step = "row pages"
+        state = {"step": "row pages"}
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            row_pages = write_row_pages(
-                folder, base, project=project, workspace=self.workspace, report=report,
-                report_json_name=done["json"].name, report_json_sha256=done["json_sha256"],
-                exported_utc=done["exported_utc"])
-            for page in row_pages:
-                row = page.row
-                ch = row.channel
-                extra = {"row": row.number,
-                         "channel_index": ch.channel_index if ch is not None else None,
-                         "journal_profile": profile.id}
-                source_sha = ch.asset_sha256 if ch is not None else row.blot.asset_sha256
-                for path, kind in ((page.pdf, "pdf"), (page.svg, "svg")):
-                    sha = self._log_export(
-                        str(path), fmt=f"blot_transparency_page_{kind}",
-                        field="blot_transparency_page", target_id=row.blot.id,
-                        asset_sha256=source_sha, extra=extra)
-                    files.append(WrittenFile(
-                        path.name, f"page, row {row.number} ({kind.upper()})", sha))
-            if done["sources"]:          # one per figure row, in row order
-                for number, (dest, (blot, ch)) in enumerate(
-                        zip(done["sources"], _render_rows(project), strict=True), start=1):
-                    sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
-                    files.append(WrittenFile(Path(dest).name, f"source file, row {number}",
-                                             sha))
-
-            size_bytes = os.path.getsize(done["pdf"])
-            if profile.delivery == "figure_zip":
-                size_bytes += sum(os.path.getsize(p) for p in done["sources"])
+            if panel_dir is not None:
+                size_bytes = self._write_panel_folder(profile, panel_dir, folder, done,
+                                                      files, state)
+            else:
+                size_bytes = self._write_flat_pages(profile, base, folder, done, files)
             note = size_note(profile, size_bytes)
 
-            step = "instructions"
+            state["step"] = "instructions"
             instructions = folder / instructions_filename(base, profile)
             instructions.write_text(instructions_text(
                 profile, figure_reference=figure_reference or None, final_name=final_name,
                 version=__version__, exported_utc=done["exported_utc"], files=files,
                 size_bytes=size_bytes, on_pages=self._journal_on_pages(report),
+                panel_folder=panel_dir.name if panel_dir is not None else None,
             ), encoding="utf-8")
             self._log_export(
                 str(instructions), fmt="assembly_instructions_txt",
@@ -1609,20 +1641,129 @@ class _ExportMixin:
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(
                 self, error_title,
-                f"The export stopped at the {step}:\n{e}\n\n"
+                f"The export stopped at the {state['step']}:\n{e}\n\n"
                 "Files already written are recorded in the project's log.")
             return None
         self._save_project()
         QApplication.restoreOverrideCursor()
 
+        # File names are relative to the export folder ("Figure 2/2B/…").
         written = [folder / f.name for f in files] + [instructions]
-        body = f"Saved for {profile.name}:\n" + "\n".join(p.name for p in written)
+        body = f"Saved for {profile.name}:\n" + "\n".join(
+            p.relative_to(folder).as_posix() for p in written)
         if note:
             body += f"\n\n{note}"
         body += (f"\n\nNext: open {instructions.name} for how to assemble the files "
                  "of all panels.")
         QMessageBox.information(self, "Original data exported", body)
         return {"files": written, "instructions": instructions, "size_note": note}
+
+    def _write_flat_pages(self, profile, base: str, folder: Path, done: dict,
+                          files: list) -> int:
+        """Every journal but one-subfolder-per-panel: the PDF and SVG page of
+        each row next to the combined PDF, each logged; the sources the
+        transparency export wrote are listed. Returns the bytes the size
+        note counts: the combined PDF, plus the sources for a zipped folder
+        per figure."""
+        project = self.current_project
+        row_pages = write_row_pages(
+            folder, base, project=project, workspace=self.workspace, report=done["report"],
+            report_json_name=done["json"].name, report_json_sha256=done["json_sha256"],
+            exported_utc=done["exported_utc"])
+        for page in row_pages:
+            for path, kind in ((page.pdf, "pdf"), (page.svg, "svg")):
+                sha = self._log_row_page(page.row, path, kind, profile)
+                files.append(WrittenFile(
+                    path.name, f"page, row {page.row.number} ({kind.upper()})", sha))
+        if done["sources"]:          # one per figure row, in row order
+            for number, (dest, (blot, ch)) in enumerate(
+                    zip(done["sources"], _render_rows(project), strict=True), start=1):
+                sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
+                files.append(WrittenFile(Path(dest).name, f"source file, row {number}", sha))
+        size_bytes = os.path.getsize(done["pdf"])
+        if profile.delivery == "figure_zip":
+            size_bytes += sum(os.path.getsize(p) for p in done["sources"])
+        return size_bytes
+
+    def _log_row_page(self, row, path: Path, kind: str, profile) -> str:
+        ch = row.channel
+        return self._log_export(
+            str(path), fmt=f"blot_transparency_page_{kind}",
+            field="blot_transparency_page", target_id=row.blot.id,
+            asset_sha256=ch.asset_sha256 if ch is not None else row.blot.asset_sha256,
+            extra={"row": row.number,
+                   "channel_index": ch.channel_index if ch is not None else None,
+                   "journal_profile": profile.id})
+
+    def _write_panel_folder(self, profile, panel_dir: Path, folder: Path, done: dict,
+                            files: list, state: dict) -> int:
+        """One subfolder per panel (EMBO Press): in panel_dir, per figure row,
+        the source (byte-exact, renamed "western <label>"), the annotated
+        page as PDF and as native-scale TIFF, then README.txt; each file
+        logged. Appends to `files` (names relative to the export folder) and
+        returns the bytes of the panel folder's files (the size note)."""
+        project = self.current_project
+        report = done["report"]
+        panel_dir.mkdir(parents=True, exist_ok=True)
+        paths = self._panel_folder_paths(panel_dir)
+
+        def rel(path: Path) -> str:          # as the instructions list it
+            return path.relative_to(folder).as_posix()
+
+        state["step"] = "row pages"
+        row_pages = write_row_pages(
+            panel_dir, "", project=project, workspace=self.workspace, report=report,
+            report_json_name=done["json"].name, report_json_sha256=done["json_sha256"],
+            exported_utc=done["exported_utc"],
+            stems=[p["pdf"].stem for p in paths], svg=False, tiff=True)
+        page_sha = [(self._log_row_page(pg.row, pg.pdf, "pdf", profile),
+                     self._log_row_page(pg.row, pg.tiff, "tiff", profile)) for pg in row_pages]
+
+        state["step"] = "source files"
+        rows = _render_rows(project)
+        self._export_source_rows(panel_dir, rows, dests=[p["source"] for p in paths])
+
+        state["step"] = "README"
+        readme_rows, written = [], []
+        for page, p, (pdf_sha, tiff_sha), (blot, ch) in zip(
+                row_pages, paths, page_sha, rows, strict=True):
+            row = page.row
+            source = p["source"].name
+            what = "source file as acquired, byte-exact copy"
+            if not is_tiff(source):
+                what += f" ({NOT_TIFF_TEXT})"
+            sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
+            asset = project.assets.get(sha)
+            original = asset.original_source_path if asset else None
+            row_files = (
+                WrittenFile(source, what, sha),
+                WrittenFile(p["pdf"].name, "annotated page (PDF)", pdf_sha),
+                WrittenFile(p["tiff"].name, "annotated page (TIFF, the membrane at the "
+                            "source's own pixel size)", tiff_sha))
+            readme_rows.append(ReadmeRow(
+                number=row.number, total=row.total, name=p["stem"],
+                header=row_header(row, report["panel"].get("figure_reference"))[1],
+                source_name=Path(original).name if original else "not recorded",
+                crop=next(t for _s, t in row_footer(row) if t.startswith("Crop")),
+                capture=capture_line(row.record["source_image"]),
+                files=row_files))
+            n = row.number
+            src_what = f"source file, row {n}" + ("" if is_tiff(source) else f" ({NOT_TIFF_TEXT})")
+            files += [WrittenFile(rel(p["source"]), src_what, sha),
+                      WrittenFile(rel(p["pdf"]), f"annotated page, row {n} (PDF)", pdf_sha),
+                      WrittenFile(rel(p["tiff"]), f"annotated page, row {n} (TIFF)", tiff_sha)]
+            written += [p["source"], p["pdf"], p["tiff"]]
+        readme = panel_dir / SOURCE_DATA_README
+        readme.write_text(readme_text(
+            figure_reference=report["panel"].get("figure_reference"), version=__version__,
+            exported_utc=done["exported_utc"], rows=readme_rows,
+            on_pages=self._journal_on_pages(report)), encoding="utf-8")
+        readme_sha = self._log_export(
+            str(readme), fmt="source_data_readme_txt", field="journal_panel_readme",
+            target_id=project.project.id, extra={"journal_profile": profile.id})
+        files.append(WrittenFile(rel(readme), "README for the journal", readme_sha))
+        written.append(readme)
+        return sum(os.path.getsize(p) for p in written)
 
     def _journal_on_pages(self, report: dict) -> OnPages:
         """What the row pages carry: markers and capture lines on all, some

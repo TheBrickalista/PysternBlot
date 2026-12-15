@@ -29,10 +29,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..journal_source_data import Profile, final_name, needs_figure_number
+from ..journal_source_data import (
+    Profile,
+    final_name,
+    needs_figure_number,
+    panel_folder_name,
+)
 
 FINAL_NAME_HINT = ("Could not read a figure number from the figure reference: "
                    "type the final file name.")
+PANEL_FOLDER_HINT = ("Could not read a panel from the figure reference: "
+                     "type the panel folder name.")
 
 
 class BlotTransparencyDialog(QDialog):
@@ -44,6 +51,11 @@ class BlotTransparencyDialog(QDialog):
         self.final_name_edit: QLineEdit | None = None
         self.final_name_hint: QLabel | None = None
         self._final_name_typed = False
+        # A journal that wants one subfolder per panel (EMBO Press): the
+        # panel's folder, inside the figure folder (the final name).
+        self.panel_folder_edit: QLineEdit | None = None
+        self.panel_folder_hint: QLabel | None = None
+        self._panel_folder_typed = False
         if profile is None:
             self.setWindowTitle("Export Blot Transparency")
             intro = QLabel(
@@ -53,10 +65,18 @@ class BlotTransparencyDialog(QDialog):
                 "report it cites (JSON and HTML).")
         else:
             self.setWindowTitle(f"Original data for {profile.name}")
-            intro = QLabel(
-                "Writes the Blot transparency PDF and its integrity report, one PDF and one "
-                "SVG page per figure row (each blot and NIR channel shown in the figure), and "
-                f"a text file on how to assemble them for {profile.name}.")
+            if profile.delivery == "figure_zip_panels":
+                intro = QLabel(
+                    "Writes the Blot transparency PDF and its integrity report, and this "
+                    "panel's folder inside the figure folder: the source files, one annotated "
+                    "PDF and one annotated TIFF per figure row (each blot and NIR channel shown "
+                    "in the figure), and a README; plus a text file on how to assemble them "
+                    f"for {profile.name}.")
+            else:
+                intro = QLabel(
+                    "Writes the Blot transparency PDF and its integrity report, one PDF and one "
+                    "SVG page per figure row (each blot and NIR channel shown in the figure), "
+                    f"and a text file on how to assemble them for {profile.name}.")
         intro.setWordWrap(True)
 
         self.figure_reference_edit = QLineEdit(figure_reference)
@@ -92,6 +112,18 @@ class BlotTransparencyDialog(QDialog):
             self.final_name_hint.setStyleSheet("color: #92400e;")
             form.addRow("Final file name", self.final_name_edit)
             form.addRow("", self.final_name_hint)
+            if profile.delivery == "figure_zip_panels":
+                self.panel_folder_edit = QLineEdit()
+                example = panel_folder_name(profile, "Fig. 2B")
+                if example:
+                    self.panel_folder_edit.setPlaceholderText(f"e.g. {example}")
+                self.panel_folder_edit.textEdited.connect(self._on_panel_folder_typed)
+                self.panel_folder_edit.textChanged.connect(self._update_ok)
+                self.panel_folder_hint = QLabel(PANEL_FOLDER_HINT)
+                self.panel_folder_hint.setWordWrap(True)
+                self.panel_folder_hint.setStyleSheet("color: #92400e;")
+                form.addRow("Panel folder", self.panel_folder_edit)
+                form.addRow("", self.panel_folder_hint)
             self.figure_reference_edit.textChanged.connect(self._follow_figure_reference)
         form.addRow("Folder", folder_row)
 
@@ -121,12 +153,17 @@ class BlotTransparencyDialog(QDialog):
         # Typed by the user: no longer follows the figure reference.
         self._final_name_typed = True
 
+    def _on_panel_folder_typed(self, _text: str) -> None:
+        self._panel_folder_typed = True
+
     def _follow_figure_reference(self) -> None:
-        """The final name follows the figure reference until the user types
-        one (empty when the reference gives no figure number)."""
+        """The final name (and the panel folder) follow the figure reference
+        until the user types one (empty when the reference gives none)."""
+        ref = self.figure_reference_edit.text()
         if not self._final_name_typed:
-            self.final_name_edit.setText(
-                final_name(self.profile, self.figure_reference_edit.text()) or "")
+            self.final_name_edit.setText(final_name(self.profile, ref) or "")
+        if self.panel_folder_edit is not None and not self._panel_folder_typed:
+            self.panel_folder_edit.setText(panel_folder_name(self.profile, ref) or "")
         self._update_ok()
 
     def _update_ok(self) -> None:
@@ -136,6 +173,10 @@ class BlotTransparencyDialog(QDialog):
             ok = ok and filled
             # Export needs the name: say how to get one while it is empty.
             self.final_name_hint.setVisible(not filled)
+        if self.panel_folder_edit is not None:
+            filled = bool(self.panel_folder_edit.text().strip())
+            ok = ok and filled
+            self.panel_folder_hint.setVisible(not filled)
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(ok)
 
     def values(self) -> tuple[str, str, bool]:
@@ -151,3 +192,9 @@ class BlotTransparencyDialog(QDialog):
         if self.final_name_edit is not None:
             return self.final_name_edit.text().strip() or None
         return final_name(self.profile, self.figure_reference_edit.text())
+
+    def panel_folder(self) -> str | None:
+        """The panel's folder (one subfolder per panel), else None."""
+        if self.panel_folder_edit is None:
+            return None
+        return self.panel_folder_edit.text().strip() or None

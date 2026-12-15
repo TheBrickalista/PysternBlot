@@ -20,6 +20,8 @@ No Qt: importable from headless code.
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
 
 from .journal_source_data import OTHER_ID, Profile
@@ -30,6 +32,7 @@ DELIVERY_TEXT = {
     "manuscript": "One file for all figures of the manuscript",
     "figure": "One file per figure",
     "figure_zip": "One zipped folder per figure",
+    "figure_zip_panels": "One zipped folder per figure, one subfolder per panel",
 }
 
 _DELIVERY_LINE = {
@@ -39,6 +42,20 @@ _DELIVERY_LINE = {
                "the other panels of the same figure."),
     "figure_zip": ("{name} wants one zipped folder per figure: put these files only with "
                    "those of the other panels of the same figure."),
+    "figure_zip_panels": ("{name} wants one zipped folder per figure, with one subfolder per "
+                          "panel: this panel's files are in “{figure}/{panel}”. Put the folders "
+                          "of the other panels of the same figure into “{figure}” too, then zip "
+                          "“{figure}”. This file and the files next to it are your records: "
+                          "they do not go into the zip."),
+}
+
+ZIP_DELIVERIES = ("figure_zip", "figure_zip_panels")
+
+GREEK_NAMES = {
+    "α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ε": "epsilon", "ζ": "zeta",
+    "η": "eta", "θ": "theta", "ι": "iota", "κ": "kappa", "λ": "lambda", "μ": "mu",
+    "ν": "nu", "ξ": "xi", "ο": "omicron", "π": "pi", "ρ": "rho", "σ": "sigma", "ς": "sigma",
+    "τ": "tau", "υ": "upsilon", "φ": "phi", "χ": "chi", "ψ": "psi", "ω": "omega",
 }
 
 
@@ -66,7 +83,7 @@ def size_note(profile: Profile, size_bytes: int) -> str | None:
     zipped folder per figure. None when the journal states no limit."""
     if profile.size_limit_mb is None:
         return None
-    what = "files are" if profile.delivery == "figure_zip" else "file is"
+    what = "files are" if profile.delivery in ZIP_DELIVERIES else "file is"
     return (f"This panel's {what} {format_mb(size_bytes)} of {profile.name}'s "
             f"{profile.size_limit_mb:g} MB limit for {profile.size_limit_scope}.")
 
@@ -81,6 +98,70 @@ def final_name_text(profile: Profile, final_name: str | None) -> str:
     if fn is not None and fn.fixed is not None and fn.note:
         return f"{final_name} ({fn.note})"
     return final_name
+
+
+# ---------------------------------------------------------------------------
+# File and folder names for a journal that wants one subfolder per panel
+# (EMBO Press: "Figure 2/2B/western actin.tif")
+# ---------------------------------------------------------------------------
+
+FILE_NAME_MAX = 60
+ASSAY = "western"
+_WINDOWS_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+     *(f"LPT{i}" for i in range(1, 10))})
+
+
+def safe_file_name(text: str | None) -> str:
+    """A file or folder name readable on macOS and Windows, from free text:
+    Greek letters by name (β -> beta), NFC, letters, digits, spaces and
+    - _ ( ) . kept, anything else "_", runs of spaces collapsed, no leading
+    or trailing space or dot, at most FILE_NAME_MAX characters, a Windows
+    reserved name ("CON", "COM1.txt", ...) given "_" after its first part. "" when nothing is
+    left."""
+    text = "".join(GREEK_NAMES.get(c.lower(), c) for c in (text or ""))
+    text = unicodedata.normalize("NFC", text)
+    text = "".join(c if c.isalnum() or c in " -_()." else "_" for c in text)
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    text = text[:FILE_NAME_MAX].strip(" .")
+    stem, dot, rest = text.partition(".")
+    if stem.upper() in _WINDOWS_RESERVED:     # reserved whatever the extension
+        text = f"{stem}_{dot}{rest}"
+    return text
+
+
+def panel_file_stems(rows) -> list[str]:
+    """One name per figure row (blot, channel or None), in row order:
+    "western <protein label>" (an NIR channel's own label), else
+    "western <antibody>", else "western row <i>"; sanitised (safe_file_name)
+    and unique within the panel, ignoring case (macOS and Windows): names
+    that clash get " row <i>"."""
+    names = []
+    for i, (blot, ch) in enumerate(rows, start=1):
+        source = ch if ch is not None else blot
+        label = (source.protein_label.text or "").strip() or (source.antibody_name or "").strip()
+        name = safe_file_name(f"{ASSAY} {label}") if label else ""
+        names.append(name if name and name != ASSAY else f"{ASSAY} row {i}")
+    folded = [n.casefold() for n in names]
+    names = [f"{n} row {i}" if folded.count(n.casefold()) > 1 else n
+             for i, n in enumerate(names, start=1)]
+    seen: set[str] = set()
+    out = []
+    for n in names:              # a typed label can still clash ("western x row 2")
+        candidate, k = n, 2
+        while candidate.casefold() in seen:
+            candidate, k = f"{n} ({k})", k + 1
+        seen.add(candidate.casefold())
+        out.append(candidate)
+    return out
+
+
+def is_tiff(name: str) -> bool:
+    return name.lower().endswith((".tif", ".tiff"))
+
+
+NOT_TIFF_TEXT = "not TIFF: exported as it was imported"
+SOURCE_DATA_README = "README.txt"
 
 
 @dataclass(frozen=True)
@@ -122,8 +203,11 @@ def instructions_text(
     files: list[WrittenFile],
     size_bytes: int,
     on_pages: OnPages,
+    panel_folder: str | None = None,
 ) -> str:
-    """The how_to_assemble.txt text (ends with a newline)."""
+    """The how_to_assemble.txt text (ends with a newline). panel_folder:
+    for a journal that wants one subfolder per panel, the panel's folder
+    (inside the figure folder, final_name)."""
     name = profile.name
     other = profile.id == OTHER_ID
     ref = figure_reference or "figure reference not set"
@@ -141,7 +225,8 @@ def instructions_text(
               "", "How to assemble",
               f"  {profile.what_to_do.format(final_name=final_name or '')}"]
     if not other:
-        lines.append("  " + _DELIVERY_LINE[profile.delivery].format(name=name))
+        lines.append("  " + _DELIVERY_LINE[profile.delivery].format(
+            name=name, figure=final_name or "", panel=panel_folder or ""))
     lines.append(f"  Final file name: {final_name_text(profile, final_name)}")
     if profile.upload_as:
         lines.append(f"  Upload as: {profile.upload_as}")
@@ -163,4 +248,41 @@ def instructions_text(
     lines += ["", "Notes"]
     lines += [f"  - {n}" for n in profile.notes]
     lines.append(f"  - {ONE_PANEL_NOTE}")
+    return "\n".join(lines) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# README.txt in the panel folder (for the journal)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ReadmeRow:
+    """What the README says of one figure row: all from the project and
+    its integrity report."""
+    number: int
+    total: int
+    name: str                   # the row's file stem, e.g. "western GAPDH"
+    header: str                 # "Protein: … · Antibody: … · Modality: …[ · Channel: …]"
+    source_name: str            # the file name as imported, or "not recorded"
+    crop: str                   # the page's crop line
+    capture: str | None         # the page's "Captured with" line
+    files: tuple[WrittenFile, ...]
+
+
+def readme_text(*, figure_reference: str | None, version: str, exported_utc: str,
+                rows: list[ReadmeRow], on_pages: OnPages) -> str:
+    """The panel folder's README.txt (ends with a newline)."""
+    ref = figure_reference or "figure reference not set"
+    lines = [f"Source data for {ref} — western blot",
+             f"Made by PysternBlot {version} on {exported_utc}.",
+             "Files in this folder, by row of the figure (top to bottom):"]
+    for r in rows:
+        lines += ["", f"Row {r.number} of {r.total}: {r.name}",
+                  f"  Assay: western blot · {r.header}",
+                  f"  Source file as imported: {r.source_name}",
+                  f"  {r.crop}"]
+        if r.capture:
+            lines.append(f"  {r.capture}")
+        lines += [f"  {f.name} — {f.description} — SHA-256 {f.sha256}" for f in r.files]
+    lines += ["", on_pages.text()]
     return "\n".join(lines) + "\n"

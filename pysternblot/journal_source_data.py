@@ -36,8 +36,9 @@ SCHEMA = 1
 RESOURCE = "journal_source_data.json"
 OTHER_ID = "other"
 
-Delivery = Literal["manuscript", "figure", "figure_zip"]
-FigureKind = Literal["main", "supplementary", "extended_data", "figure_supplement"]
+Delivery = Literal["manuscript", "figure", "figure_zip", "figure_zip_panels"]
+FigureKind = Literal["main", "supplementary", "extended_data", "figure_supplement",
+                     "expanded_view"]
 
 # Placeholders a final-name template may use: {n} figure number, {m}
 # figure-supplement number.
@@ -49,8 +50,10 @@ _KIND_LABEL = {
     "supplementary": "supplementary figure",
     "extended_data": "Extended Data figure",
     "figure_supplement": "figure supplement",
+    "expanded_view": "Expanded View figure",
 }
-_KINDS: tuple[FigureKind, ...] = ("main", "supplementary", "extended_data", "figure_supplement")
+_KINDS: tuple[FigureKind, ...] = ("main", "supplementary", "extended_data", "figure_supplement",
+                                  "expanded_view")
 
 
 def _template_fields(template: str) -> set[str]:
@@ -77,6 +80,7 @@ class FinalName(BaseModel):
     supplementary: str | None = None
     extended_data: str | None = None
     figure_supplement: str | None = None
+    expanded_view: str | None = None      # EMBO Press "Figure EV2"
     note: str = ""
 
     @model_validator(mode="after")
@@ -215,7 +219,7 @@ class FigureNumber:
     kind: FigureKind
     number: int
     supplement: int | None = None     # figure_supplement only
-    panel: str = ""
+    panel: str = ""                   # as written: "B", "bc", "E-F"
 
     @property
     def label(self) -> str:
@@ -226,6 +230,8 @@ class FigureNumber:
             return f"Extended Data {self.number}"
         if self.kind == "figure_supplement":
             return f"{self.number}—figure supplement {self.supplement}"
+        if self.kind == "expanded_view":
+            return f"EV{self.number}"
         return str(self.number)
 
 
@@ -233,9 +239,12 @@ _FIG = r"fig(?:ure)?s??\.?"   # lazy plural: "FigS3" is S3, not "Figs" 3
 _FIGURE_SUPPLEMENT = re.compile(
     rf"^\s*{_FIG}\s*(?P<n>\d+)\s*[-‐-―]\s*figure\s+supplement\s+(?P<m>\d+)\b",
     re.IGNORECASE)
+_DASH = "-‐-―"           # hyphen-minus, hyphen, figure dash to horizontal bar
 _FIGURE = re.compile(
     rf"^\s*(?P<prefix>supplementary|supplemental|extended\s+data)?\s*{_FIG}\s*"
-    r"(?P<s>s)?(?P<n>\d+)(?P<panel>[a-z]*)\b",
+    r"(?:(?P<ev>ev)|(?P<s>s))?(?P<n>\d+)"
+    # A panel, or a range of panels ("E-F", "E–F": EMBO's "1E-F").
+    rf"(?P<panel>(?:[a-z]+(?:\s*[{_DASH}]\s*[a-z]{{1,3}}\b)?)?)\b",
     re.IGNORECASE)
 
 
@@ -243,7 +252,7 @@ def parse_figure_reference(text: str | None) -> FigureNumber | None:
     """The figure number of a figure reference, or None when there is none
     to read (empty, or not of the form "Fig. 2B", "Figure 2", "Fig. S3A",
     "Supplementary Fig. 3", "Extended Data Fig. 1",
-    "Figure 2—figure supplement 1")."""
+    "Figure 2—figure supplement 1", "Fig. EV2B", "Fig. 1E-F")."""
     if not text:
         return None
     m = _FIGURE_SUPPLEMENT.match(text)
@@ -253,13 +262,30 @@ def parse_figure_reference(text: str | None) -> FigureNumber | None:
     if not m:
         return None
     prefix = (m["prefix"] or "").lower()
-    if prefix.startswith("extended"):
-        kind: FigureKind = "extended_data"
+    if m["ev"]:
+        if prefix:                     # "Supplementary Fig. EV2": not a figure kind
+            return None
+        kind: FigureKind = "expanded_view"
+    elif prefix.startswith("extended"):
+        kind = "extended_data"
     elif prefix or m["s"]:
         kind = "supplementary"
     else:
         kind = "main"
     return FigureNumber(kind, int(m["n"]), None, m["panel"] or "")
+
+
+def panel_folder_name(profile: Profile, figure_reference: str | None) -> str | None:
+    """The panel's subfolder for a journal that wants one per panel (EMBO
+    Press: "Fig. 2B" -> "2B", "Fig. EV2B" -> "EV2B", "Fig. 1E-F" -> "1E-F"):
+    the figure's label and the panel in capitals, any dash as "-". None when
+    the journal names no folder for this kind of figure (final_name() is
+    None). Without a panel letter, the figure's label alone ("2")."""
+    if not needs_figure_number(profile) or final_name(profile, figure_reference) is None:
+        return None
+    number = parse_figure_reference(figure_reference)
+    panel = re.sub(rf"\s*[{_DASH}]\s*", "-", number.panel).upper()
+    return f"{number.label}{panel}"
 
 
 def final_name(profile: Profile, figure_reference: str | None) -> str | None:

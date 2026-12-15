@@ -432,9 +432,38 @@ Qt's PDF engine does not write the overlay's Multiply blend mode (the overlay
 would be drawn opaque), so `_composite()` renders each view's image and
 overlay in an ARGB32 raster first. The writer works at 72 dpi (1 device unit =
 1 pt) with `LosslessImageRendering`, so each view is embedded once at its own
-pixel size, Flate-compressed RGB, never JPEG. Fonts use
+pixel size, Flate-compressed RGB, never JPEG. All text is in the panel
+style's font family (`style.font_family`, Arial by default), with
 `QFont.PreferNoShaping`, so text copied or extracted from the PDF (hashes,
 times) matches what is shown.
+
+Lane labels are the panel legend, drawn by the figure's own renderer
+(`render.draw_legend_into_scene`, as the Zone + Legend export uses it, not a
+copy) into a scene whose x = 0 is the crop's left edge and whose image
+column is the crop's width: the legend's lanes, spread evenly over that
+width, fall on the crop's lanes by construction. `build_lane_legend()`
+prints the scene at `LANE_LABEL_PT` (7 pt for the style's base font),
+smaller when the widest lane label would not fit its lane, never below
+`LANE_LABEL_MIN_PT` (4 pt; the view then notes the labels are crowded).
+`_view_layout()` reserves the legend's height at 7 pt above the image, so
+shrinking only leaves room. The legend zone plays no part. On the
+as-acquired view, labels follow the markers' rule (only in the figure's
+orientation). An empty legend draws nothing and the figure view notes it.
+A "Captured with" footer line (`capture_line()`) reads the model, imaging
+mode and exposure from the source's `acquisition_metadata`, tolerating any
+value type.
+
+`write_row_pages()` writes, for each figure row, the same page as the
+combined PDF (`_draw_row_page`, same views and text) as a one-page PDF and
+an SVG (`QSvgGenerator`, 1 user unit = 1 pt), plus a footer line citing
+the report JSON's name and SHA-256 and the export time, since these pages
+travel without the cover. File names come from `row_page_stem()`:
+`<base>_row<n>[_<protein>][_<wavelength>nm|_ch<i>]_uncropped`, the base from
+`figure_reference_base()` ("Fig. 2B" -> `Fig2B`), every part through
+`safe_name_part()` (Greek letters by name, ASCII, `[A-Za-z0-9-]`, at most 40
+characters). In the SVG, each view's composited image is a lossless PNG
+data URI at its own pixel size, and all text, the legend's included, stays
+`<text>`. The writers log nothing; the export logs each file.
 
 ## Operation logging
 

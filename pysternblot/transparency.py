@@ -19,28 +19,38 @@ the full source in its original orientation with linear levels, the
 figure's invert and overlay, and the figure's crop drawn on it as the
 rotated, flipped quadrilateral it covers in the source.
 
+Above each membrane, the panel legend's lane labels, drawn by the figure's
+own renderer (render.draw_legend_into_scene) aligned with the crop's lanes;
+on the "as acquired" view only in the figure's orientation, as the markers.
+
 Every value printed on a page comes from the integrity report built for the
 export (the report's v4 records), not recomputed here. Images are composited
 in a raster first (Qt's PDF engine does not write the overlay's Multiply
 blend mode), then embedded losslessly at their own pixel size: the writer
 works at 72 dpi (1 device unit = 1 pt) with LosslessImageRendering, so each
-view is one Flate-compressed RGB image, never JPEG. Text stays live.
+view is one Flate-compressed RGB image, never JPEG. Text stays live, in the
+panel style's font family.
+
+write_row_pages() writes the same page for each row on its own, as a PDF
+and as an SVG (images as lossless PNG data URIs at their own pixel size,
+text as <text>), for the user to assemble across panels.
 
 Display-only: nothing here changes the project or writes to its log.
 """
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QMarginsF, QPointF, QRectF, Qt
+from PySide6.QtCore import QMarginsF, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
-    QFontDatabase,
     QFontMetricsF,
     QImage,
     QPageLayout,
@@ -50,17 +60,23 @@ from PySide6.QtGui import (
     QPen,
     QPolygonF,
 )
-from PySide6.QtWidgets import QGraphicsPixmapItem
+from PySide6.QtSvg import QSvgGenerator
+from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene
 
 from .image_utils import crop_window_source_corners, displayed_source_mask
 from .integrity import _levels_clipping_line, _saturation_crop_message
 from .models import Blot, BlotChannel, DisplaySettings, Project
 from .render import (
+    NATURAL,
     PROVENANCE_IMAGE_ORIGIN,
     MultiplyPixmapItem,
     _figure_marker_bands,
+    _legend_row_pt,
     _render_rows,
+    add_text,
     build_provenance_scene,
+    draw_legend_into_scene,
+    text_size,
 )
 from .storage import Workspace, crop_render_args
 from .ui.crop_rect_item import CropRectItem
@@ -71,6 +87,12 @@ MARGIN_PT = 34.0              # 12 mm
 VIEW_GAP_PT = 18.0
 FIGURE_VIEW = "figure"
 AS_ACQUIRED_VIEW = "as_acquired"
+LANE_LABEL_PT = 7.0           # the legend's base font on the page, when the lanes allow
+LANE_LABEL_MIN_PT = 4.0       # smallest it shrinks to, to fit the lanes
+LANE_LABEL_GAP_PT = 3.0       # between the lane labels and the image
+
+NO_LANE_LABELS_NOTE = "No lane labels: the panel's legend has no rows."
+CROWDED_LANE_LABELS_NOTE = "Lane labels are crowded at this size; see the figure."
 
 
 # ---------------------------------------------------------------------------
@@ -214,6 +236,11 @@ class MembraneView:
     marker_side: str = "left"
     caption: str = ""
     notes: list[str] = field(default_factory=list)
+    # The panel legend's lane labels above the image: the crop's columns
+    # (x, width) in image pixels that the lanes span, and the project whose
+    # legend is drawn; None: no lane labels on this view.
+    lane_crop: tuple[float, float] | None = None
+    legend_project: Project | None = None
 
 
 def _fmt_num(v) -> str:
@@ -304,9 +331,12 @@ def build_row_views(project: Project, workspace: Workspace, row: TransparencyRow
     # Pixels of the displayed frame outside the source (a rotation other
     # than 180°, or 90/270 on a non-square image): grey on this page.
     inside = displayed_source_mask(image.width(), image.height(), d.rotation_deg, d.flip_h, d.flip_v)
+    has_legend = legend_has_rows(project)
     notes = []
     if not markers:
         notes.append("No molecular-weight markers are assigned for this row.")
+    if not has_legend:
+        notes.append(NO_LANE_LABELS_NOTE)
     if not inside.all():
         image = _grey_outside_source(image, inside)
         notes.append(f"Rotated {_fmt_num(d.rotation_deg)}°: source corners outside the frame "
@@ -315,6 +345,8 @@ def build_row_views(project: Project, workspace: Workspace, row: TransparencyRow
         kind=FIGURE_VIEW, image=image,
         crop_corners=[rect.topLeft(), rect.topRight(), rect.bottomRight(), rect.bottomLeft()],
         markers=markers, marker_side=side, caption=caption, notes=notes,
+        lane_crop=(rect.x(), rect.width()) if has_legend else None,
+        legend_project=project if has_legend else None,
     )]
 
     if d.needs_as_acquired:
@@ -328,14 +360,112 @@ def build_row_views(project: Project, workspace: Workspace, row: TransparencyRow
         caption = (f"As acquired: full source, linear levels (0–{d.full_scale}, γ=1), "
                    "original orientation" + (", inverted as in the figure" if d.invert else "")
                    + ". Outline: region shown in the figure.")
-        if markers and not same:
-            caption += " Molecular-weight markers are shown on the figure view."
+        if not same:
+            if markers and has_legend:
+                caption += " Molecular-weight markers and lane labels are shown on the figure view."
+            elif markers:
+                caption += " Molecular-weight markers are shown on the figure view."
+            elif has_legend:
+                caption += " Lane labels are shown on the figure view."
+        xs = [x for x, _y in corners]
+        # Lane labels only in the figure's orientation (as the markers): the
+        # crop is then an upright rectangle on this view too.
+        lanes = same and has_legend
         views.append(MembraneView(
             kind=AS_ACQUIRED_VIEW, image=image,
             crop_corners=[QPointF(x, y) for x, y in corners],
             markers=markers if same else [], marker_side=side, caption=caption,
+            lane_crop=(min(xs), max(xs) - min(xs)) if lanes else None,
+            legend_project=project if lanes else None,
         ))
     return views
+
+
+# ---------------------------------------------------------------------------
+# Lane labels: the panel legend, drawn by the figure's own renderer
+# ---------------------------------------------------------------------------
+
+def legend_has_rows(project: Project) -> bool:
+    legend = getattr(project.panel, "legend", None)
+    return bool(legend and (legend.upper_rows or legend.lower_rows))
+
+
+def _lane_reference_rows(project: Project) -> list:
+    """The rows whose cells sit one per lane (render.draw_legend_into_scene):
+    every lower row, else the last upper row."""
+    legend = project.panel.legend
+    if legend.lower_rows:
+        return list(legend.lower_rows)
+    return [legend.upper_rows[-1]] if legend.upper_rows else []
+
+
+def _lane_label_widths(project: Project) -> list[tuple[float, int]]:
+    """(width in legend units, lanes in its row) of every lane label."""
+    style = project.panel.style
+    scene = QGraphicsScene()
+    out = []
+    for row in _lane_reference_rows(project):
+        cells = list(row.cells or [])
+        n = max(1, len(cells))
+        pt = _legend_row_pt(style, row)
+        for text in cells:
+            text = (text or "").strip()
+            if text:
+                item = add_text(scene, text, style.font_family, pt, doc_margin=NATURAL.doc_margin)
+                out.append((text_size(item)[0], n))
+    return out
+
+
+@dataclass
+class LaneLegend:
+    """The panel legend for one view: drawn in legend units by
+    render.draw_legend_into_scene, with the crop's columns at x = 0 ..
+    lane_width_units, and printed at `scale` pt per unit."""
+    scene: QGraphicsScene
+    source: QRectF          # legend units: what is printed
+    scale: float            # pt per legend unit
+    crowded: bool           # below LANE_LABEL_MIN_PT: drawn at the minimum anyway
+
+    @property
+    def height_pt(self) -> float:
+        return self.source.height() * self.scale
+
+
+def _legend_scene(project: Project, crop_width_units: float) -> tuple[QGraphicsScene, QRectF]:
+    style = project.panel.style
+    scene = QGraphicsScene()
+    ladder_w = float(style.ladder_col_width_px)
+    # Left and right labels flank the crop, as the ladder and protein
+    # columns flank the image in the figure.
+    y_end = draw_legend_into_scene(scene, project, -ladder_w, 0.0, 0.0, crop_width_units)
+    bounds = scene.itemsBoundingRect()
+    bottom = max(bounds.bottom(), y_end - 10.0)       # without the gap before the image
+    top = min(bounds.top(), 0.0)
+    return scene, QRectF(bounds.left(), top, bounds.width(), bottom - top)
+
+
+def legend_reserve_pt(project: Project) -> float:
+    """The most height the lane labels take above an image (at
+    LANE_LABEL_PT; shrinking to fit the lanes only lowers it), gap included."""
+    _scene, source = _legend_scene(project, 100.0)    # height does not depend on the width
+    base = float(project.panel.style.font_size_pt)
+    return source.height() * LANE_LABEL_PT / base + LANE_LABEL_GAP_PT
+
+
+def build_lane_legend(project: Project, crop_width_pt: float) -> LaneLegend:
+    """The legend for a crop printed crop_width_pt wide: its base font at
+    LANE_LABEL_PT, smaller if the widest lane label would not fit its lane,
+    never below LANE_LABEL_MIN_PT (crowded then)."""
+    base = float(project.panel.style.font_size_pt)
+    scale = LANE_LABEL_PT / base
+    fits = [crop_width_pt / (n * w) for w, n in _lane_label_widths(project) if w > 0]
+    if fits:
+        scale = min(scale, min(fits))
+    crowded = scale * base < LANE_LABEL_MIN_PT - 1e-9
+    if crowded:
+        scale = LANE_LABEL_MIN_PT / base
+    scene, source = _legend_scene(project, crop_width_pt / scale)
+    return LaneLegend(scene, source, scale, crowded)
 
 
 # ---------------------------------------------------------------------------
@@ -366,6 +496,33 @@ def source_file_text(src: dict[str, Any]) -> str:
     return str(src.get("filename"))
 
 
+def _metadata_text(value) -> str:
+    """A value of the free acquisition_metadata dict as text: numbers
+    without trailing zeros, anything else as str()."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return format(value, "g")
+    return str(value).strip()
+
+
+def capture_line(src: dict[str, Any]) -> str | None:
+    """"Captured with: <instrument>, <imaging mode>, exposure <s> s" from the
+    source's acquisition metadata (the parts it has), or None without any.
+    Never raises: the metadata is a free dict (an imported archive or a
+    file's own tags can put anything there)."""
+    acq = src.get("acquisition_metadata")
+    if not isinstance(acq, dict):
+        return None
+    parts = []
+    for key in ("model", "imaging_mode"):
+        value = acq.get(key)
+        if value is not None and _metadata_text(value):
+            parts.append(_metadata_text(value))
+    exposure = acq.get("exposure_s")
+    if exposure is not None and _metadata_text(exposure):
+        parts.append(f"exposure {_metadata_text(exposure)} s")
+    return "Captured with: " + ", ".join(parts) if parts else None
+
+
 def row_footer(row: TransparencyRow) -> list[tuple[str, str]]:
     """(style, text) lines: style is "text", "mono", "warn" or "lossy"."""
     rec, br = row.record, row.blot_record
@@ -378,8 +535,11 @@ def row_footer(row: TransparencyRow) -> list[tuple[str, str]]:
         crop, native, fallback = ops["crop"], ops["native_crop_px"], False
         clipping = ops.get("levels_clipping")
     d = row_display(row)
-    lines = [("text", f"Source file: {source_file_text(src)}"),
-             ("mono", f"SHA-256: {src.get('sha256')}")]
+    lines = [("text", f"Source file: {source_file_text(src)}")]
+    captured = capture_line(src)
+    if captured:
+        lines.append(("text", captured))
+    lines.append(("mono", f"SHA-256: {src.get('sha256')}"))
     geometry = (f"Crop (region cut): x={_fmt_num(crop['x'])}, y={_fmt_num(crop['y'])}, "
                 f"{native['w']} × {native['h']} px" + (" (fallback: blot crop)" if fallback else "")
                 + f" · Rotation: {_fmt_num(ops['rotation_deg'] or 0)}°"
@@ -414,8 +574,13 @@ def row_footer(row: TransparencyRow) -> list[tuple[str, str]]:
 # PDF
 # ---------------------------------------------------------------------------
 
-def _font(size: float, *, bold: bool = False, mono: bool = False) -> QFont:
-    f = QFontDatabase.systemFont(QFontDatabase.FixedFont) if mono else QFont()
+DEFAULT_FONT_FAMILY = "Arial"   # models.Style's default
+
+
+def _font(family: str, size: float, *, bold: bool = False) -> QFont:
+    """All page text is in the panel style's font family (Arial by
+    default), hashes included."""
+    f = QFont(family or DEFAULT_FONT_FAMILY)
     f.setPointSizeF(size)
     f.setBold(bold)
     # No OpenType shaping: the system font's contextual alternates otherwise
@@ -432,12 +597,18 @@ _STYLE_COLOR = {"text": "#222222", "mono": "#222222", "warn": "#92400e", "lossy"
 class _Page:
     """Text flow on a page, in pt (the writer works at 72 dpi)."""
 
-    def __init__(self, painter: QPainter, writer: QPdfWriter, width: float, height: float,
-                 *, dry: bool = False):
+    def __init__(self, painter: QPainter, writer, width: float, height: float,
+                 *, family: str = DEFAULT_FONT_FAMILY, dry: bool = False):
+        # writer: the paint device text is measured on (QPdfWriter or
+        # QSvgGenerator), at 72 dpi.
         self.p, self.writer, self.dry = painter, writer, dry
+        self.family = family
         self.width, self.height = width, height
         self.left, self.right = MARGIN_PT, width - MARGIN_PT
         self.y = MARGIN_PT
+
+    def font(self, size: float, *, bold: bool = False) -> QFont:
+        return _font(self.family, size, bold=bold)
 
     def text_height(self, text: str, font: QFont, width: float, wrap: bool = True) -> float:
         fm = QFontMetricsF(font, self.writer)
@@ -463,29 +634,87 @@ class _Page:
         self.y += self.draw(text, font, color=color, wrap=wrap) + gap
 
 
-def _line_font(style: str) -> QFont:
-    return _font(6.5, mono=True) if style == "mono" else _font(7.0)
+def _line_font(page: _Page, style: str) -> QFont:
+    return page.font(6.5) if style == "mono" else page.font(7.0)
 
 
-def _draw_view(page: _Page, view: MembraneView, box: QRectF) -> None:
+def _draw_lane_legend(page: _Page, legend: LaneLegend, box: QRectF, *,
+                      origin_x: float, bottom: float) -> None:
+    """Print the legend scene with its x = 0 at origin_x (the crop's left
+    edge on the page) and its bottom at `bottom`, clipped to the view's box.
+    Text stays text (QGraphicsTextItem) in the PDF and the SVG."""
+    if page.dry:
+        return
+    k = legend.scale
+    top = bottom - legend.height_pt
     p = page.p
-    cap_font, note_font, label_font = _font(7.5, bold=True), _font(7.0), _font(6.5, bold=True)
-    y = box.top()
-    y += page.draw(view.caption, cap_font, x=box.left(), y=y, width=box.width()) + 4
-    notes_h = sum(page.text_height(n, note_font, box.width()) + 2 for n in view.notes)
+    p.save()
+    p.setClipRect(box)
+    p.translate(origin_x, top - legend.source.top() * k)
+    p.scale(k, k)
+    legend.scene.render(p, legend.source, legend.source, Qt.IgnoreAspectRatio)
+    p.restore()
+
+
+@dataclass
+class ViewLayout:
+    """Where a view goes in its box (pt): the image's top-left and scale (pt
+    per image pixel), the lane labels (None without) with the page x of the
+    legend's x = 0 (the crop's left edge), and the notes printed below."""
+    caption_bottom: float
+    ix: float
+    iy: float
+    scale: float
+    legend: LaneLegend | None
+    legend_origin_x: float
+    notes: list[str]
+
+
+def _view_layout(page: _Page, view: MembraneView, box: QRectF) -> ViewLayout:
+    cap_font, note_font, label_font = page.font(7.5, bold=True), page.font(7.0), page.font(6.5, bold=True)
+    y = box.top() + page.text_height(view.caption, cap_font, box.width()) + 4
+    notes = list(view.notes)
 
     fm = QFontMetricsF(label_font, page.writer)
     labels = [lab for _y, lab, _h in view.markers if lab]
     tick, gap = 6.0, 2.0
     gutter = (max((fm.horizontalAdvance(lab) for lab in labels), default=0.0) + tick + 3 * gap
               if view.markers else 0.0)
-    avail = QRectF(box.left(), y, box.width() - gutter, box.bottom() - y - notes_h - 4)
+    lanes = view.lane_crop is not None and view.legend_project is not None
+    # Room for the lane labels above the image: their height at
+    # LANE_LABEL_PT (shrinking to fit the lanes only lowers it).
+    reserve = legend_reserve_pt(view.legend_project) if lanes else 0.0
     iw, ih = view.image.width(), view.image.height()
-    scale = min(avail.width() / iw, avail.height() / ih)
-    w, h = iw * scale, ih * scale
+    legend = None
+    for _attempt in range(2):          # again if the crowded note takes room
+        notes_h = sum(page.text_height(n, note_font, box.width()) + 2 for n in notes)
+        avail = QRectF(box.left(), y + reserve, box.width() - gutter,
+                       box.bottom() - y - reserve - notes_h - 4)
+        scale = min(avail.width() / iw, avail.height() / ih)
+        if not lanes:
+            break
+        legend = build_lane_legend(view.legend_project, view.lane_crop[1] * scale)
+        if not legend.crowded or CROWDED_LANE_LABELS_NOTE in notes:
+            break
+        notes.append(CROWDED_LANE_LABELS_NOTE)
+    w = iw * scale
     left_gutter = gutter if view.marker_side != "right" else 0.0
     ix = box.left() + left_gutter + (avail.width() - w) / 2.0
-    iy = y
+    origin_x = ix + view.lane_crop[0] * scale if legend is not None else 0.0
+    return ViewLayout(y, ix, y + reserve, scale, legend, origin_x, notes)
+
+
+def _draw_view(page: _Page, view: MembraneView, box: QRectF) -> None:
+    p = page.p
+    cap_font, note_font, label_font = page.font(7.5, bold=True), page.font(7.0), page.font(6.5, bold=True)
+    page.draw(view.caption, cap_font, x=box.left(), y=box.top(), width=box.width())
+    layout = _view_layout(page, view, box)
+    ix, iy, scale = layout.ix, layout.iy, layout.scale
+    w, h = view.image.width() * scale, view.image.height() * scale
+    if layout.legend is not None:
+        _draw_lane_legend(page, layout.legend, box, origin_x=layout.legend_origin_x,
+                          bottom=iy - LANE_LABEL_GAP_PT)
+    tick, gap = 6.0, 2.0
     target = QRectF(ix, iy, w, h)
     p.drawImage(target, view.image)          # embedded at its own pixel size
     p.setPen(QPen(QColor("#9ca3af"), 0.5))
@@ -518,22 +747,23 @@ def _draw_view(page: _Page, view: MembraneView, box: QRectF) -> None:
                            int(Qt.AlignRight | Qt.AlignVCenter), label)
 
     ny = iy + h + 4
-    for n in view.notes:
+    for n in layout.notes:
         ny += page.draw(n, note_font, x=box.left(), y=ny, width=box.width(), color="#4b5563") + 2
 
 
 def _draw_row_page(page: _Page, row: TransparencyRow, views: list[MembraneView],
-                   figure_reference: str | None) -> None:
+                   figure_reference: str | None,
+                   extra_footer: list[tuple[str, str]] | None = None) -> None:
     line1, line2 = row_header(row, figure_reference)
-    page.line(line1, _font(11.0, bold=True), gap=3)
-    page.line(line2, _font(8.5), gap=5)
+    page.line(line1, page.font(11.0, bold=True), gap=3)
+    page.line(line2, page.font(8.5), gap=5)
     page.p.setPen(QPen(QColor("#d1d5db"), 0.5))
     page.p.drawLine(QPointF(page.left, page.y), QPointF(page.right, page.y))
     page.y += 8
 
-    footer = row_footer(row)
+    footer = row_footer(row) + list(extra_footer or [])
     width = page.right - page.left
-    heights = [page.text_height(t, _line_font(s), width, wrap=s != "mono") + 1.5 for s, t in footer]
+    heights = [page.text_height(t, _line_font(page, s), width, wrap=s != "mono") + 1.5 for s, t in footer]
     footer_top = page.height - MARGIN_PT - sum(heights)
 
     n = len(views)
@@ -546,7 +776,7 @@ def _draw_row_page(page: _Page, row: TransparencyRow, views: list[MembraneView],
     page.p.drawLine(QPointF(page.left, footer_top - 5), QPointF(page.right, footer_top - 5))
     page.y = footer_top
     for (style, text), h in zip(footer, heights):
-        page.draw(text, _line_font(style), color=_STYLE_COLOR[style], wrap=style != "mono")
+        page.draw(text, _line_font(page, style), color=_STYLE_COLOR[style], wrap=style != "mono")
         page.y += h
 
 
@@ -612,28 +842,20 @@ def write_blot_transparency_pdf(
     row_views = [build_row_views(project, workspace, row) for row in rows]
     no_markers = [row.number for row, views in zip(rows, row_views) if not views[0].markers]
 
-    writer = QPdfWriter(str(path))
-    writer.setPageSize(QPageSize(QPageSize.A4))
-    writer.setPageOrientation(QPageLayout.Landscape)
-    writer.setPageMargins(QMarginsF(0, 0, 0, 0))
-    writer.setResolution(72)                     # 1 device unit = 1 pt
-    writer.setTitle(f"Blot transparency — {figure_reference or report['project']['name']}")
-    writer.setCreator(f"PysternBlot {report['pysternblot_version']}")
-    painter = QPainter(writer)
-    if not painter.isActive():
-        raise OSError(f"Could not open the PDF for writing:\n{path}")
-    painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
-                           | QPainter.LosslessImageRendering)
+    writer = _pdf_writer(path, f"Blot transparency — {figure_reference or report['project']['name']}",
+                         report)
+    painter = _begin(writer, path, "PDF")
     size = writer.pageLayout().fullRectPoints()
     width, height = float(size.width()), float(size.height())
     excluded = excluded_items(project)
+    family = project.panel.style.font_family
 
     def cover(cover_pages: int, dry: bool) -> int:
         """Lay out (dry) or draw the cover; return the pages it takes."""
-        page = _Page(painter, writer, width, height, dry=dry)
-        page.line("Blot transparency", _font(20.0, bold=True), gap=10)
-        fonts = {"h2": _font(12.0, bold=True), "h3": _font(10.0, bold=True),
-                 "text": _font(9.0), "warn": _font(9.0), "mono": _font(8.0, mono=True)}
+        page = _Page(painter, writer, width, height, family=family, dry=dry)
+        page.line("Blot transparency", page.font(20.0, bold=True), gap=10)
+        fonts = {"h2": page.font(12.0, bold=True), "h3": page.font(10.0, bold=True),
+                 "text": page.font(9.0), "warn": page.font(9.0), "mono": page.font(8.0)}
         used = 1
         for style, text in _cover_lines(report, rows, excluded, figure_reference,
                                         report_json_name, report_json_sha256, exported_utc,
@@ -646,8 +868,8 @@ def write_blot_transparency_pdf(
                 if not dry:
                     writer.newPage()
                 used += 1
-                page = _Page(painter, writer, width, height, dry=dry)
-                page.line("Blot transparency (continued)", _font(12.0, bold=True), gap=8)
+                page = _Page(painter, writer, width, height, family=family, dry=dry)
+                page.line("Blot transparency (continued)", page.font(12.0, bold=True), gap=8)
             page.line(text, font, color=_STYLE_COLOR.get(style, "#222222"),
                       wrap=style != "mono")
         return used
@@ -660,7 +882,171 @@ def write_blot_transparency_pdf(
         for row, views in zip(rows, row_views):
             writer.newPage()
             pages += 1
-            _draw_row_page(_Page(painter, writer, width, height), row, views, figure_reference)
+            _draw_row_page(_Page(painter, writer, width, height, family=family),
+                           row, views, figure_reference)
     finally:
         painter.end()
     return pages
+
+
+def _pdf_writer(path: str | Path, title: str, report: dict[str, Any]) -> QPdfWriter:
+    """A4 landscape, no margins, 72 dpi (1 device unit = 1 pt)."""
+    writer = QPdfWriter(str(path))
+    writer.setPageSize(QPageSize(QPageSize.A4))
+    writer.setPageOrientation(QPageLayout.Landscape)
+    writer.setPageMargins(QMarginsF(0, 0, 0, 0))
+    writer.setResolution(72)
+    writer.setTitle(title)
+    writer.setCreator(f"PysternBlot {report['pysternblot_version']}")
+    return writer
+
+
+def _begin(device, path: str | Path, what: str) -> QPainter:
+    painter = QPainter(device)
+    if not painter.isActive():
+        raise OSError(f"Could not open the {what} for writing:\n{path}")
+    painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing
+                           | QPainter.LosslessImageRendering)
+    return painter
+
+
+# ---------------------------------------------------------------------------
+# Per-row pages: one PDF and one SVG per figure row, to assemble
+# ---------------------------------------------------------------------------
+
+_GREEK = {
+    "α": "alpha", "β": "beta", "γ": "gamma", "δ": "delta", "ε": "epsilon", "ζ": "zeta",
+    "η": "eta", "θ": "theta", "ι": "iota", "κ": "kappa", "λ": "lambda", "μ": "mu",
+    "ν": "nu", "ξ": "xi", "ο": "omicron", "π": "pi", "ρ": "rho", "σ": "sigma", "ς": "sigma",
+    "τ": "tau", "υ": "upsilon", "φ": "phi", "χ": "chi", "ψ": "psi", "ω": "omega",
+}
+NAME_PART_MAX = 40
+
+
+def safe_name_part(text: str | None) -> str:
+    """A file-name part from free text: Greek letters by name (β -> beta),
+    other characters folded to ASCII, anything outside [A-Za-z0-9-] as "_"
+    (runs collapsed, none at the ends), at most NAME_PART_MAX characters;
+    "" when nothing is left."""
+    text = "".join(_GREEK.get(c.lower(), c) for c in (text or ""))
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"[^A-Za-z0-9-]+", "_", text).strip("_-")
+    return text[:NAME_PART_MAX].strip("_-")
+
+
+def figure_reference_base(figure_reference: str | None, fallback: str) -> str:
+    """The base of every file name of a journal export: the figure reference
+    without spaces or dots ("Fig. 2B" -> "Fig2B"), else `fallback` (the
+    project-name base)."""
+    ref = re.sub(r"[\s.]+", "", figure_reference or "")
+    return safe_name_part(ref) or fallback
+
+
+def _row_stem(base: str, number: int, blot: Blot, channel: BlotChannel | None) -> str:
+    parts = [base, f"row{number}"]
+    label = channel.protein_label if channel is not None else blot.protein_label
+    protein = safe_name_part(getattr(label, "text", ""))
+    if protein:
+        parts.append(protein)
+    if channel is not None:
+        nm = channel.wavelength_nm
+        parts.append(f"{nm}nm" if nm is not None else f"ch{channel.channel_index}")
+    parts.append("uncropped")
+    return "_".join(parts)
+
+
+def row_page_stem(base: str, row: TransparencyRow) -> str:
+    """E.g. "Fig2B_row1_GAPDH_uncropped", "Fig2B_row3_Actin_785nm_uncropped"
+    (NIR: the channel's wavelength, else ch<index>); no protein part when
+    the row has no protein label. From the model, whose values the report
+    records copy, so row_page_stems() gives the same names before any
+    report is built."""
+    return _row_stem(base, row.number, row.blot, row.channel)
+
+
+def row_page_stems(project: Project, base: str) -> list[str]:
+    """The per-row page names of the figure's rows, without a report (to
+    confirm overwrites before the export writes anything)."""
+    return [_row_stem(base, i, blot, ch)
+            for i, (blot, ch) in enumerate(_render_rows(project), start=1)]
+
+
+def row_page_footer(report_json_name: str, report_json_sha256: str,
+                    exported_utc: str) -> tuple[str, str]:
+    """The line a per-row page adds below the combined PDF's footer: these
+    pages travel without the cover that cites the report."""
+    text = (f"From {report_json_name} (integrity report JSON SHA-256 "
+            f"{report_json_sha256}), exported {exported_utc}.")
+    return ("text", text)
+
+
+@dataclass
+class RowPage:
+    row: TransparencyRow
+    pdf: Path
+    svg: Path
+
+
+def _a4_landscape_pt() -> tuple[float, float]:
+    size = QPageSize(QPageSize.A4).sizePoints()
+    return float(max(size.width(), size.height())), float(min(size.width(), size.height()))
+
+
+def write_row_pages(
+    folder: str | Path,
+    base: str,
+    *,
+    project: Project,
+    workspace: Workspace,
+    report: dict[str, Any],
+    report_json_name: str,
+    report_json_sha256: str,
+    exported_utc: str,
+) -> list[RowPage]:
+    """One PDF and one SVG per figure row, named row_page_stem(base, row),
+    each the combined PDF's page for that row (same text, same views, same
+    images embedded losslessly at their own pixel size) plus the line citing
+    the report. Raises ValueError with no rows, OSError if a file cannot be
+    written. Display-only: logs nothing (the caller logs each file)."""
+    rows = figure_rows(project, report)
+    if not rows:
+        raise ValueError("No blot or channel is included in the final figure.")
+    figure_reference = report["panel"].get("figure_reference")
+    family = project.panel.style.font_family
+    extra = [row_page_footer(report_json_name, report_json_sha256, exported_utc)]
+    folder = Path(folder)
+    out = []
+    for row in rows:
+        views = build_row_views(project, workspace, row)
+        stem = row_page_stem(base, row)
+        title = (f"Blot transparency — {figure_reference or report['project']['name']} — "
+                 f"row {row.number} of {row.total}")
+        pdf, svg = folder / f"{stem}.pdf", folder / f"{stem}.svg"
+
+        writer = _pdf_writer(pdf, title, report)
+        painter = _begin(writer, pdf, "PDF")
+        size = writer.pageLayout().fullRectPoints()
+        try:
+            _draw_row_page(_Page(painter, writer, float(size.width()), float(size.height()),
+                                 family=family), row, views, figure_reference, extra)
+        finally:
+            painter.end()
+
+        width, height = _a4_landscape_pt()
+        generator = QSvgGenerator()
+        generator.setFileName(str(svg))
+        generator.setSize(QSize(round(width), round(height)))
+        generator.setViewBox(QRectF(0, 0, width, height))
+        generator.setResolution(72)                   # 1 user unit = 1 pt
+        generator.setTitle(title)
+        generator.setDescription(f"PysternBlot {report['pysternblot_version']}")
+        painter = _begin(generator, svg, "SVG")
+        try:
+            _draw_row_page(_Page(painter, generator, width, height, family=family),
+                           row, views, figure_reference, extra)
+        finally:
+            painter.end()
+        if not svg.is_file():
+            raise OSError(f"Could not write the SVG:\n{svg}")
+        out.append(RowPage(row, pdf, svg))
+    return out

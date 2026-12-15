@@ -60,6 +60,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   without compression loss. The dialog can also export the byte-exact source
   files. Every file written is recorded in the project's log with its
   SHA-256.
+  The panel's legend is drawn above each membrane as lane labels, aligned
+  with the lanes of the region used in the figure (and on the "as acquired"
+  view when its orientation is the figure's); they print at 7 pt, smaller
+  when the lanes are narrow, never below 4 pt (a note then says they are
+  crowded). Without a legend a note says so. When the source file carries
+  acquisition metadata, a "Captured with" line gives the instrument,
+  imaging mode and exposure. All text on the pages uses the panel's font
+  (Arial by default).
 - **Export EPS.** A new **Export EPS** button, next to Export SVG, writes the
   final figure as Encapsulated PostScript for journals that require EPS (for
   example JCB or PLOS). The page is the same as the PDF's (the exact panel on

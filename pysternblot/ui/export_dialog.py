@@ -192,6 +192,19 @@ JOURNAL_RESULT_TEXT = (
     "The Blot transparency PDF and its integrity report, one PDF and one SVG page per "
     "figure row, the source files when the journal needs them (or when you ask), and a "
     "text file saying how to assemble them.")
+# A journal that wants one subfolder per panel (EMBO Press).
+JOURNAL_PANEL_RESULT_TEXT = (
+    "The Blot transparency PDF and its integrity report, and this panel's folder for the "
+    "figure's zip: the source files, one annotated PDF and one annotated TIFF (the membrane "
+    "at the source's own pixel size) per figure row, and a README; plus a text file saying "
+    "how to assemble them.")
+
+
+def journal_result_text(profile: Profile) -> str:
+    return (JOURNAL_PANEL_RESULT_TEXT if profile.delivery == "figure_zip_panels"
+            else JOURNAL_RESULT_TEXT)
+
+
 ONE_PIECE_HEADING = "Or export one piece:"
 
 
@@ -268,6 +281,7 @@ class ExportDialog(QDialog):
         self.journal_combo: QComboBox | None = None
         self.journal_details: list[QWidget] = []     # one per profile; the chosen one shown
         self.journal_button: QPushButton | None = None
+        self.journal_result: QLabel | None = None      # what the export writes
 
         self.purpose_list = QListWidget()
         self.pages = QStackedWidget()
@@ -343,6 +357,7 @@ class ExportDialog(QDialog):
         for i, details in enumerate(self.journal_details):
             details.setVisible(i == index)
         self.journal_button.setText(journal_button_text(profile))
+        self.journal_result.setText(journal_result_text(profile))
         save_last_journal(profile.id)
 
     def _journal_section(self, v: QVBoxLayout) -> None:
@@ -369,8 +384,9 @@ class ExportDialog(QDialog):
         grid.setHorizontalSpacing(12)
         grid.setColumnStretch(1, 1)
         grid.addWidget(self.journal_button, 0, 0, Qt.AlignTop)
-        grid.addWidget(self._wrapped(JOURNAL_RESULT_TEXT, "color: #4b5563; font-size: 11px;"),
-                       0, 1)
+        self.journal_result = self._wrapped(JOURNAL_RESULT_TEXT,
+                                            "color: #4b5563; font-size: 11px;")
+        grid.addWidget(self.journal_result, 0, 1)
         v.addLayout(grid)
 
         ids = [p.id for p in self.profiles]

@@ -28,7 +28,7 @@ from pysternblot.journal_source_data import (
     parse_figure_reference,
 )
 
-SEVEN = ["jcs", "plos", "rup", "nature", "cellmet", "elife", "jci"]
+SEVEN = ["jcs", "plos", "rup", "nature", "cellmet", "elife", "jci", "embo"]   # + EMBO Press
 
 
 def _raw() -> dict:
@@ -78,13 +78,13 @@ def test_the_profiles_say_what_the_brief_decided():
     delivery = {p.id: p.delivery for p in cat.profiles}
     assert delivery == {"jcs": "manuscript", "plos": "manuscript", "rup": "figure",
                         "nature": "figure", "cellmet": "manuscript", "elife": "figure_zip",
-                        "jci": "manuscript"}
+                        "jci": "manuscript", "embo": "figure_zip_panels"}
     limits = {p.id: (p.size_limit_mb, p.size_limit_scope) for p in cat.profiles}
     assert limits["jcs"] == (50, "all supplementary data")
     assert limits["plos"] == (20, "one file covering all figures")
     assert limits["elife"] == (100, "each source data file")
     assert all(limits[i] == (None, None) for i in ("rup", "nature", "cellmet", "jci"))
-    assert [p.id for p in cat.profiles if p.requires_sources] == ["elife"]
+    assert [p.id for p in cat.profiles if p.requires_sources] == ["elife", "embo"]
     assert cat.get("rup").journals == (
         "Journal of Cell Biology", "Journal of Experimental Medicine", "Journal of Human Immunity")
     jci = cat.get("jci")
@@ -239,7 +239,7 @@ def test_final_name(pid, ref, expected):
 
 def test_needs_figure_number():
     cat = load_catalog()
-    assert {p.id for p in cat.with_other() if needs_figure_number(p)} == {"rup", "elife"}
+    assert {p.id for p in cat.with_other() if needs_figure_number(p)} == {"rup", "elife", "embo"}
 
 
 @pytest.mark.parametrize("pid,text", [

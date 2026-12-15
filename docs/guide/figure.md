@@ -194,10 +194,11 @@ with generic instructions.
 | Cell Metabolism | One file for all figures of the manuscript | Data S1 - Source Data | None stated |
 | eLife | One zipped folder per figure, with the source files | Figure *n*–Source Data 1 (or Figure *n*–Figure Supplement *m*–Source Data 1) | 100 MB for each source data file |
 | JCI | One file for all figures of the manuscript | None set by the journal | None stated |
+| EMBO Press (The EMBO Journal, EMBO Reports, EMBO Molecular Medicine, Molecular Systems Biology) | One zipped folder per figure, one subfolder per panel, with the source files | Figure *n* (or Figure EV*n*), the figure folder and its zip | 300 MB for all source data files (total) |
 
 **Export for {journal}…** asks for the figure reference (e.g. *Fig. 2B*), a
-folder and whether to also export the source files (always, for eLife,
-which requires them). When the final name contains the figure number, it is
+folder and whether to also export the source files (always, for eLife and
+EMBO Press, which require them). When the final name contains the figure number, it is
 read from the figure reference; if it cannot be read, type the final name.
 The export writes, with names from the figure reference:
 
@@ -213,6 +214,28 @@ The export writes, with names from the figure reference:
   manuscript, or for this figure only), the final name, the labels the
   journal requires and which of them are already on the pages, the size
   limit, and every file written with its SHA-256.
+
+For **EMBO Press**, which wants one zipped folder per figure with one
+subfolder per panel, the panel's files go into their own folder instead,
+inside the figure folder: for *Fig. 2B*, `Figure 2/2B/` (*Fig. EV2B*:
+`Figure EV2/EV2B/`; *Fig. 1E-F*: `Figure 1/1E-F/`). Both names are read from
+the figure reference, or typed when they cannot be read. The panel folder
+holds, for each figure row, named by assay and protein as EMBO's examples
+are (e.g. `western GAPDH`, else the antibody, else `western row 2`):
+
+- the source file as imported, byte for byte, renamed only
+  (`western GAPDH.tif`; a source that is not TIFF keeps its format, and the
+  README and instructions say so);
+- the annotated page as PDF and as TIFF (`western GAPDH annotated.pdf`,
+  `.tif`): the TIFF is LZW-compressed (lossless) and shows the membrane at
+  the source's own pixel size, one TIFF pixel per image pixel, with text and
+  margins scaled to match; it prints at A4 size;
+
+and a `README.txt` for the journal: the figure reference and, for each file,
+the assay, protein, antibody, original file name, SHA-256, the crop and the
+capture line. The combined PDF, the report and the how-to-assemble file stay
+next to the figure folder, outside the zip. Put the other panels' folders
+into the figure folder, then zip it (`Figure 2.zip`).
 
 The message at the end compares this panel's file with the journal's size
 limit, when it states one (in MB of 1,000,000 bytes); it never stops the

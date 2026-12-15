@@ -15,24 +15,34 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 - **Original data for journals.** In **Export…**, the purpose **Original
   data for journals** prepares the current panel's original data for the
-  journal you choose: Journal of Cell Science, PLOS, JCB/JEM/JHI, Nature
-  Portfolio, Cell Metabolism, eLife, JCI, or Other journal. For each it
-  shows what the journal asks for: the delivery, the final file name, the
-  labels it requires, its size limit and when to send the files, with links
-  to the journal's pages and the date they were checked. **Export for
-  {journal}…** writes the Blot transparency PDF and its integrity report, one
-  PDF and one SVG page per figure row (named from the figure reference, e.g.
+  journal you choose, from eight journal profiles: Journal of Cell Science,
+  PLOS, JCB/JEM/JHI, Nature Portfolio, Cell Metabolism, eLife, JCI and EMBO
+  Press (The EMBO Journal, EMBO Reports, EMBO Molecular Medicine, Molecular
+  Systems Biology), or Other journal. For each it shows what the journal
+  asks for: the delivery, the final file name, the labels it requires, its
+  size limit and when to send the files, with links to the journal's pages
+  and the date they were checked. **Export for {journal}…** writes the Blot
+  transparency PDF and its integrity report, one PDF and one SVG page per
+  figure row (named from the figure reference, e.g.
   `Fig2B_row1_GAPDH_uncropped.pdf`), the source files when the journal
-  requires them (eLife) or when you ask, and
+  requires them (eLife, EMBO Press) or when you ask, and
   `<figure>_<journal>_how_to_assemble.txt`, which says how to combine these
   files with those of the other panels, which final name to use, and lists
   every file written with its SHA-256. For journals whose final name
-  contains the figure number (JCB/JEM/JHI, eLife), the name is read from the
-  figure reference, or typed when it cannot be read. The message at the end
-  compares this panel's file size with the journal's limit, when it states
-  one; it never blocks the export. PysternBlot exports one panel at a time:
-  you assemble the files of all panels. The journal last chosen is
-  remembered.
+  contains the figure number (JCB/JEM/JHI, eLife, EMBO Press), the name is
+  read from the figure reference, or typed when it cannot be read. For EMBO
+  Press, which wants one zipped folder per figure with one subfolder per
+  panel, the panel's files go into `Figure 2/2B/` (from "Fig. 2B"; "Fig.
+  EV2B" and "Fig. 1E-F" are read too): per figure row, the source file
+  renamed by assay and protein (`western GAPDH.tif`, bytes unchanged), the
+  annotated page as PDF and, instead of SVG, as lossless (LZW) TIFF showing
+  the membrane at the source's own pixel size, and a `README.txt` for the
+  journal; the how-to-assemble file and the combined PDF stay outside, as
+  your records.
+  The message at the end compares this panel's file size with the journal's
+  limit, when it states one; it never blocks the export. PysternBlot exports
+  one panel at a time: you assemble the files of all panels. The journal
+  last chosen is remembered.
 - **Blot transparency PDF.** **Export Blot Transparency…** (in **Export…**,
   under Original data for journals) writes, in one step, a PDF of the full,
   uncropped membranes for the Journal of Cell Science "Blot transparency"
@@ -197,9 +207,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - **New export formats in the log** (`export_generated`): `eps`,
   `integrity_report_json` and `integrity_report_html` (Figure-tab reports,
   now with their SHA-256), `blot_transparency_pdf`,
-  `blot_transparency_page_pdf`, `blot_transparency_page_svg` and
+  `blot_transparency_page_pdf`, `blot_transparency_page_svg`,
+  `blot_transparency_page_tiff`, `source_data_readme_txt` and
   `assembly_instructions_txt`. Integrity reports list them like any other
   export.
+- **Journal profiles.** The bundled journal catalog (schema 1, read only by
+  PysternBlot) gains the EMBO Press profile, the delivery value
+  `figure_zip_panels` and the final-name kind `expanded_view`. Figure
+  references are stored as typed; "Fig. EV2B" is now read as Expanded View
+  figure 2, panel B, and "Fig. 1E-F" as panels E to F. The project format,
+  the log and the integrity reports are unchanged, apart from the new
+  `journal_profile` value `embo` in export records.
 - **EPS refusals.** EPS export refuses, with a message and without writing a
   file, a figure that draws with semi-transparency, blend modes, perspective
   transforms, non-solid fills or lines, or tiled images. PDF, SVG and PNG

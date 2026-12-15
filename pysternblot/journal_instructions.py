@@ -1,0 +1,166 @@
+# Pystern Blot
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+
+"""
+The text of an "Original data for journals" export: the size note and the
+<base>_<profile>_how_to_assemble.txt file, for one panel and one journal
+profile (journal_source_data.py).
+
+PysternBlot exports one panel at a time. The instructions say, for the
+chosen journal, how the user combines these files with those of the other
+panels, and which final name to use. Every requirement quoted comes from
+the profile, which cites its sources and when they were checked.
+
+No Qt: importable from headless code.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .journal_source_data import OTHER_ID, Profile
+
+ONE_PANEL_NOTE = "PysternBlot exports one panel at a time; it does not combine panels."
+
+DELIVERY_TEXT = {
+    "manuscript": "One file for all figures of the manuscript",
+    "figure": "One file per figure",
+    "figure_zip": "One zipped folder per figure",
+}
+
+_DELIVERY_LINE = {
+    "manuscript": ("{name} wants one file for the whole manuscript: combine these pages "
+                   "with those of every other panel, in figure order."),
+    "figure": ("{name} wants one file per figure: combine these pages only with those of "
+               "the other panels of the same figure."),
+    "figure_zip": ("{name} wants one zipped folder per figure: put these files only with "
+                   "those of the other panels of the same figure."),
+}
+
+
+def instructions_filename(base: str, profile: Profile) -> str:
+    """E.g. "Fig2B_plos_how_to_assemble.txt": the figure reference keeps the
+    files of several panels apart in one folder."""
+    return f"{base}_{profile.id}_how_to_assemble.txt"
+
+
+def format_mb(size_bytes: int) -> str:
+    """Megabytes of 1,000,000 bytes, one decimal: "3.9 MB"."""
+    return f"{size_bytes / 1_000_000:.1f} MB"
+
+
+def size_limit_text(profile: Profile) -> str:
+    """"20 MB for one file covering all figures", or "None stated"."""
+    if profile.size_limit_mb is None:
+        return "None stated"
+    return f"{profile.size_limit_mb:g} MB for {profile.size_limit_scope}"
+
+
+def size_note(profile: Profile, size_bytes: int) -> str | None:
+    """How this panel's file(s) compare with the journal's limit; never a
+    refusal. size_bytes: the combined PDF, plus the source files for a
+    zipped folder per figure. None when the journal states no limit."""
+    if profile.size_limit_mb is None:
+        return None
+    what = "files are" if profile.delivery == "figure_zip" else "file is"
+    return (f"This panel's {what} {format_mb(size_bytes)} of {profile.name}'s "
+            f"{profile.size_limit_mb:g} MB limit for {profile.size_limit_scope}.")
+
+
+def final_name_text(profile: Profile, final_name: str | None) -> str:
+    """The final name as the instructions give it: with the profile's note
+    for a fixed name (JCS: "Blot transparency (title of the supplementary
+    figure)"), else "none set by the journal"."""
+    if not final_name:
+        return "none set by the journal"
+    fn = profile.final_name
+    if fn is not None and fn.fixed is not None and fn.note:
+        return f"{final_name} ({fn.note})"
+    return final_name
+
+
+@dataclass(frozen=True)
+class WrittenFile:
+    name: str           # file name, in the export folder
+    description: str    # e.g. "page, row 1 (PDF)"
+    sha256: str
+
+
+@dataclass(frozen=True)
+class OnPages:
+    """What the pages carry, for "On these pages: ..."."""
+    markers: str = "none"     # "all" | "some" | "none" rows with molecular-weight markers
+    lane_labels: bool = False
+    capture: str = "none"     # "all" | "some" | "none" rows with a capture line
+
+    def text(self) -> str:
+        parts = ["figure reference and row", "the region used (red outline)"]
+        if self.markers == "all":
+            parts.append("molecular-weight markers")
+        elif self.markers == "some":
+            parts.append("molecular-weight markers (not on every row)")
+        if self.lane_labels:
+            parts.append("lane labels")
+        if self.capture == "all":
+            parts.append("capture method")
+        elif self.capture == "some":
+            parts.append("capture method (not on every row)")
+        return "On these pages: " + ", ".join(parts) + "."
+
+
+def instructions_text(
+    profile: Profile,
+    *,
+    figure_reference: str | None,
+    final_name: str | None,
+    version: str,
+    exported_utc: str,
+    files: list[WrittenFile],
+    size_bytes: int,
+    on_pages: OnPages,
+) -> str:
+    """The how_to_assemble.txt text (ends with a newline)."""
+    name = profile.name
+    other = profile.id == OTHER_ID
+    ref = figure_reference or "figure reference not set"
+    lines = [f"Original data for {name} — {ref}",
+             f"Made by PysternBlot {version} on {exported_utc}."]
+    if other:
+        lines.append("No journal is chosen: check the journal's author guidelines.")
+    else:
+        dates = sorted({s.checked.isoformat() for s in profile.sources})
+        lines.append(f"Journal requirements checked on {' and '.join(dates)}; "
+                     "check the journal's current author guidelines:")
+        lines += [f"  {s.url}" + (f" ({s.note})" if s.note else "") for s in profile.sources]
+
+    lines += ["", f"What {name} asks for", f"  {profile.asks}",
+              "", "How to assemble",
+              f"  {profile.what_to_do.format(final_name=final_name or '')}"]
+    if not other:
+        lines.append("  " + _DELIVERY_LINE[profile.delivery].format(name=name))
+    lines.append(f"  Final file name: {final_name_text(profile, final_name)}")
+    if profile.upload_as:
+        lines.append(f"  Upload as: {profile.upload_as}")
+    if profile.size_limit_mb is None:
+        lines.append("  Size limit: none stated.")
+    else:
+        lines.append(f"  Size limit: {size_limit_text(profile)}. {size_note(profile, size_bytes)}")
+    lines.append(f"  When: {profile.timing}")
+
+    lines.append("")
+    if profile.required_labels:
+        lines.append(f"Labels {name} requires")
+        lines += [f"  - {label}" for label in profile.required_labels]
+    lines.append(on_pages.text())
+
+    lines += ["", "Files written for this panel"]
+    lines += [f"  {f.name} — {f.description} — SHA-256 {f.sha256}" for f in files]
+
+    lines += ["", "Notes"]
+    lines += [f"  - {n}" for n in profile.notes]
+    lines.append(f"  - {ONE_PANEL_NOTE}")
+    return "\n".join(lines) + "\n"

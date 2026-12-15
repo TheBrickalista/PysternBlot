@@ -37,6 +37,7 @@ from ..render import (
     _load_rotated_display_pixmap,
     _render_rows,
     _band_visible_on_channel,
+    _figure_marker_bands,
     _marker_channel_key,
     text_size,
 )
@@ -49,7 +50,23 @@ from ..integrity import (
 from ..models import CropTemplate
 from ..physical_scale import native_crop_size
 from ..storage import sha256_file
-from ..transparency import write_blot_transparency_pdf
+from ..journal_instructions import (
+    OnPages,
+    WrittenFile,
+    instructions_filename,
+    instructions_text,
+    size_note,
+)
+from ..journal_source_data import load_catalog
+from ..transparency import (
+    capture_line,
+    figure_reference_base,
+    figure_rows,
+    legend_has_rows,
+    row_page_stems,
+    write_blot_transparency_pdf,
+    write_row_pages,
+)
 from .transparency_dialog import BlotTransparencyDialog
 
 
@@ -1336,9 +1353,16 @@ class _ExportMixin:
                     "so there is nothing to export.")
         return None
 
-    def _blot_transparency_paths(self, folder) -> dict[str, Path]:
+    def _blot_transparency_base(self) -> str:
+        """The file-name base of the plain transparency export: the project
+        name (or id) with anything but letters, digits, - and _ as "_"."""
         base = self.current_project.project.name.strip() or self.current_project.project.id
-        safe_base = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in base)
+        return "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in base)
+
+    def _blot_transparency_paths(self, folder, base: str | None = None) -> dict[str, Path]:
+        """The combined PDF and its report; `base` (a journal export's
+        figure-reference base) replaces the project-name base."""
+        safe_base = base if base is not None else self._blot_transparency_base()
         folder = Path(folder)
         return {
             "pdf": folder / f"{safe_base}_blot_transparency.pdf",
@@ -1386,16 +1410,22 @@ class _ExportMixin:
         self._run_blot_transparency_export(figure_reference, folder, include_sources)
 
     def _run_blot_transparency_export(self, figure_reference: str, folder,
-                                      include_sources: bool) -> dict | None:
+                                      include_sources: bool, *, announce: bool = True,
+                                      base: str | None = None,
+                                      error_title: str = "Blot transparency export error",
+                                      ) -> dict | None:
         """Figure reference (logged if changed), then the integrity report
         (JSON + HTML), then the PDF citing the JSON's SHA-256, then the
         source files if asked: each file logged with its hash
         (export_generated / source_asset_exported), then a save. Returns
         {"pdf", "json", "html", "sources", "pdf_sha256", "json_sha256",
-        "pages"}, or None after saying why it stopped."""
+        "html_sha256", "pages", "report", "exported_utc"}, or None after saying why it
+        stopped. announce=False: no message when it succeeds (the journal
+        export says what it wrote once, at its end); `base` names the files
+        (see _blot_transparency_paths)."""
         project = self.current_project
         pid = project.project.id
-        paths = self._blot_transparency_paths(folder)
+        paths = self._blot_transparency_paths(folder, base)
         step = "figure reference"
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
@@ -1408,14 +1438,15 @@ class _ExportMixin:
             write_integrity_html(report, paths["html"])
             json_sha = self._log_export(str(paths["json"]), fmt="integrity_report_json",
                                         field="blot_transparency_report", target_id=pid)
-            self._log_export(str(paths["html"]), fmt="integrity_report_html",
-                             field="blot_transparency_report", target_id=pid)
+            html_sha = self._log_export(str(paths["html"]), fmt="integrity_report_html",
+                                        field="blot_transparency_report", target_id=pid)
 
             step = "PDF"
+            exported_utc = datetime.now(UTC).replace(microsecond=0).isoformat()
             pages = write_blot_transparency_pdf(
                 paths["pdf"], project=project, workspace=self.workspace, report=report,
                 report_json_name=paths["json"].name, report_json_sha256=json_sha,
-                exported_utc=datetime.now(UTC).replace(microsecond=0).isoformat(),
+                exported_utc=exported_utc,
             )
             pdf_sha = self._log_export(str(paths["pdf"]), fmt="blot_transparency_pdf",
                                        field="blot_transparency_pdf", target_id=pid)
@@ -1428,22 +1459,186 @@ class _ExportMixin:
             self._save_project()        # keep what was written and logged
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(
-                self, "Blot transparency export error",
+                self, error_title,
                 f"The export stopped at the {step}:\n{e}\n\n"
                 "Files already written are recorded in the project's log.")
             return None
         self._save_project()
         QApplication.restoreOverrideCursor()
 
+        result = {"pdf": paths["pdf"], "json": paths["json"], "html": paths["html"],
+                  "sources": sources, "pdf_sha256": pdf_sha, "json_sha256": json_sha,
+                  "html_sha256": html_sha, "pages": pages, "report": report,
+                  "exported_utc": exported_utc}
+        if not announce:
+            return result
         listed = "\n".join(str(p) for p in (paths["pdf"], paths["json"], paths["html"]))
         if sources:
             listed += f"\n{len(sources)} source file(s)"
         QMessageBox.information(
             self, "Blot transparency exported",
             f"Saved:\n{listed}\n\nPDF: {pages} pages, SHA-256 {pdf_sha[:12]}…")
-        return {"pdf": paths["pdf"], "json": paths["json"], "html": paths["html"],
-                "sources": sources, "pdf_sha256": pdf_sha, "json_sha256": json_sha,
-                "pages": pages}
+        return result
+
+    # ------------------------------------------------------------------
+    # Original data for journals: the transparency export above, plus one
+    # PDF and one SVG page per figure row and the how_to_assemble.txt for
+    # the chosen journal profile (journal_source_data.py), every file logged.
+    # ------------------------------------------------------------------
+
+    def export_original_data_for_journal(self, profile_id: str):
+        title = "Original data for journals"
+        if self._refuse_if_read_only("export from it"):
+            return
+        self._flush_gesture()   # export the committed state, after its log entry
+        profile = load_catalog().get(profile_id)
+        if profile is None:
+            QMessageBox.information(self, title, f"Unknown journal profile: {profile_id}")
+            return
+        problem = self._blot_transparency_problem()
+        if problem is not None:
+            QMessageBox.information(self, title, problem)
+            return
+
+        dialog = BlotTransparencyDialog(
+            self, self.current_project.panel.figure_reference or "", profile=profile)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        figure_reference, folder, include_sources = dialog.values()
+        final_name = dialog.final_name()
+        include_sources = include_sources or profile.requires_sources
+        if not folder or not Path(folder).is_dir():
+            QMessageBox.information(self, title, f"Not a folder:\n{folder}")
+            return
+
+        # One confirmation for every file this export would replace.
+        base = figure_reference_base(figure_reference, self._blot_transparency_base())
+        targets = list(self._blot_transparency_paths(folder, base).values())
+        for stem in row_page_stems(self.current_project, base):
+            targets += [Path(folder) / f"{stem}.pdf", Path(folder) / f"{stem}.svg"]
+        targets.append(Path(folder) / instructions_filename(base, profile))
+        if include_sources:
+            try:
+                targets += [Path(self._source_export_dest(folder, b, ch))
+                            for b, ch in _render_rows(self.current_project)]
+            except OSError as e:          # a stored source missing from the workspace
+                QMessageBox.critical(self, title, str(e))
+                return
+        existing = [p for p in targets if p.exists()]
+        if existing:
+            answer = QMessageBox.question(
+                self, "Replace files?",
+                "These files already exist in the folder and will be replaced:\n\n"
+                + "\n".join(p.name for p in existing) + "\n\nReplace them?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
+
+        self._run_original_data_export(profile, figure_reference, final_name, folder,
+                                       include_sources, base)
+
+    def _run_original_data_export(self, profile, figure_reference: str,
+                                  final_name: str | None, folder, include_sources: bool,
+                                  base: str) -> dict | None:
+        """The transparency export (no message of its own), then the row
+        pages and the instructions, each file logged; then a save and one
+        message. Returns {"files": [Path, ...], "instructions": Path,
+        "size_note": str | None}, or None after saying why it stopped."""
+        error_title = "Original data export error"
+        done = self._run_blot_transparency_export(
+            figure_reference, folder, include_sources,
+            announce=False, base=base, error_title=error_title)
+        if done is None:
+            return None
+        project = self.current_project
+        pid = project.project.id
+        report = done["report"]
+        folder = Path(folder)
+        files = [WrittenFile(done["pdf"].name, "Blot transparency PDF", done["pdf_sha256"]),
+                 WrittenFile(done["json"].name, "integrity report (JSON)", done["json_sha256"]),
+                 WrittenFile(done["html"].name, "integrity report (HTML)", done["html_sha256"])]
+        step = "row pages"
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            row_pages = write_row_pages(
+                folder, base, project=project, workspace=self.workspace, report=report,
+                report_json_name=done["json"].name, report_json_sha256=done["json_sha256"],
+                exported_utc=done["exported_utc"])
+            for page in row_pages:
+                row = page.row
+                ch = row.channel
+                extra = {"row": row.number,
+                         "channel_index": ch.channel_index if ch is not None else None,
+                         "journal_profile": profile.id}
+                source_sha = ch.asset_sha256 if ch is not None else row.blot.asset_sha256
+                for path, kind in ((page.pdf, "pdf"), (page.svg, "svg")):
+                    sha = self._log_export(
+                        str(path), fmt=f"blot_transparency_page_{kind}",
+                        field="blot_transparency_page", target_id=row.blot.id,
+                        asset_sha256=source_sha, extra=extra)
+                    files.append(WrittenFile(
+                        path.name, f"page, row {row.number} ({kind.upper()})", sha))
+            if done["sources"]:          # one per figure row, in row order
+                for number, (dest, (blot, ch)) in enumerate(
+                        zip(done["sources"], _render_rows(project), strict=True), start=1):
+                    sha = ch.asset_sha256 if ch is not None else blot.asset_sha256
+                    files.append(WrittenFile(Path(dest).name, f"source file, row {number}",
+                                             sha))
+
+            size_bytes = os.path.getsize(done["pdf"])
+            if profile.delivery == "figure_zip":
+                size_bytes += sum(os.path.getsize(p) for p in done["sources"])
+            note = size_note(profile, size_bytes)
+
+            step = "instructions"
+            instructions = folder / instructions_filename(base, profile)
+            instructions.write_text(instructions_text(
+                profile, figure_reference=figure_reference or None, final_name=final_name,
+                version=__version__, exported_utc=done["exported_utc"], files=files,
+                size_bytes=size_bytes, on_pages=self._journal_on_pages(report),
+            ), encoding="utf-8")
+            self._log_export(
+                str(instructions), fmt="assembly_instructions_txt",
+                field="journal_assembly_instructions", target_id=pid,
+                extra={"journal_profile": profile.id,
+                       "profile_checked": (profile.checked.isoformat()
+                                           if profile.sources else None)})
+        except Exception as e:  # noqa: BLE001 - say where it stopped, keep the log
+            self._save_project()        # keep what was written and logged
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(
+                self, error_title,
+                f"The export stopped at the {step}:\n{e}\n\n"
+                "Files already written are recorded in the project's log.")
+            return None
+        self._save_project()
+        QApplication.restoreOverrideCursor()
+
+        written = [folder / f.name for f in files] + [instructions]
+        body = f"Saved for {profile.name}:\n" + "\n".join(p.name for p in written)
+        if note:
+            body += f"\n\n{note}"
+        body += (f"\n\nNext: open {instructions.name} for how to assemble the files "
+                 "of all panels.")
+        QMessageBox.information(self, "Original data exported", body)
+        return {"files": written, "instructions": instructions, "size_note": note}
+
+    def _journal_on_pages(self, report: dict) -> OnPages:
+        """What the row pages carry: markers and capture lines on all, some
+        or none of the rows, and whether the lane labels are drawn."""
+        project = self.current_project
+        rows = figure_rows(project, report)
+
+        def share(flags: list[bool]) -> str:
+            if flags and all(flags):
+                return "all"
+            return "some" if any(flags) else "none"
+
+        markers = [bool(list(_figure_marker_bands(project, r.blot, r.channel))) for r in rows]
+        captured = [capture_line(r.record["source_image"]) is not None for r in rows]
+        return OnPages(markers=share(markers), lane_labels=legend_has_rows(project),
+                       capture=share(captured))
 
     def _draw_legend_zone_markers(self, scene, blot, lz, image_x: float, image_w: float, y_img: float, ey: float) -> int:
         """Draws MW marker ticks/labels for the legend-zone export, reusing the same

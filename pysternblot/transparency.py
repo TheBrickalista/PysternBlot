@@ -942,19 +942,33 @@ def figure_reference_base(figure_reference: str | None, fallback: str) -> str:
     return safe_name_part(ref) or fallback
 
 
+def _row_stem(base: str, number: int, blot: Blot, channel: BlotChannel | None) -> str:
+    parts = [base, f"row{number}"]
+    label = channel.protein_label if channel is not None else blot.protein_label
+    protein = safe_name_part(getattr(label, "text", ""))
+    if protein:
+        parts.append(protein)
+    if channel is not None:
+        nm = channel.wavelength_nm
+        parts.append(f"{nm}nm" if nm is not None else f"ch{channel.channel_index}")
+    parts.append("uncropped")
+    return "_".join(parts)
+
+
 def row_page_stem(base: str, row: TransparencyRow) -> str:
     """E.g. "Fig2B_row1_GAPDH_uncropped", "Fig2B_row3_Actin_785nm_uncropped"
     (NIR: the channel's wavelength, else ch<index>); no protein part when
-    the row has no protein label."""
-    parts = [base, f"row{row.number}"]
-    protein = safe_name_part((row.record.get("protein_label") or {}).get("text"))
-    if protein:
-        parts.append(protein)
-    if row.channel is not None:
-        nm = row.record.get("wavelength_nm")
-        parts.append(f"{nm}nm" if nm is not None else f"ch{row.record['channel_index']}")
-    parts.append("uncropped")
-    return "_".join(parts)
+    the row has no protein label. From the model, whose values the report
+    records copy, so row_page_stems() gives the same names before any
+    report is built."""
+    return _row_stem(base, row.number, row.blot, row.channel)
+
+
+def row_page_stems(project: Project, base: str) -> list[str]:
+    """The per-row page names of the figure's rows, without a report (to
+    confirm overwrites before the export writes anything)."""
+    return [_row_stem(base, i, blot, ch)
+            for i, (blot, ch) in enumerate(_render_rows(project), start=1)]
 
 
 def row_page_footer(report_json_name: str, report_json_sha256: str,

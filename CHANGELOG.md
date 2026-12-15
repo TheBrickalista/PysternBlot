@@ -68,6 +68,27 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   acquisition metadata, a "Captured with" line gives the instrument,
   imaging mode and exposure. All text on the pages uses the panel's font
   (Arial by default).
+- **Original data for journals.** In **Export…**, the purpose formerly
+  called "Journal submission: supporting files" is now **Original data for
+  journals**. Choose the journal (Journal of Cell Science, PLOS, JCB/JEM/JHI,
+  Nature Portfolio, Cell Metabolism, eLife, JCI, or Other journal) to see
+  what it asks for: the delivery, the final file name, the labels it
+  requires, its size limit and when to send the files, with links to the
+  journal's pages and the date they were checked. **Export for {journal}…**
+  writes, for the current panel, the Blot transparency PDF and its
+  integrity report, one PDF and one SVG page per figure row (named from the
+  figure reference, e.g. `Fig2B_row1_GAPDH_uncropped.pdf`), the source
+  files when the journal requires them (eLife) or when you ask, and
+  `<figure>_<journal>_how_to_assemble.txt`, which says how to combine these
+  files with those of the other panels, which final name to use, and lists
+  every file written with its SHA-256. For journals whose final name
+  contains the figure number (JCB/JEM/JHI, eLife), the name is read from the
+  figure reference, or typed when it cannot be read. The message at the end
+  compares this panel's file size with the journal's limit, when it states
+  one; it never blocks the export. Every file is recorded in the project's
+  log with its SHA-256 and listed in later integrity reports. PysternBlot
+  exports one panel at a time: you assemble the files of all panels. The
+  journal last chosen is remembered.
 - **Export EPS.** A new **Export EPS** button, next to Export SVG, writes the
   final figure as Encapsulated PostScript for journals that require EPS (for
   example JCB or PLOS). The page is the same as the PDF's (the exact panel on

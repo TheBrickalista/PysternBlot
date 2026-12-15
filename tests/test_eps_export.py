@@ -553,14 +553,25 @@ def test_integrity_report_ok_then_changed(qapp, tmp_path):
 
 
 def test_button_runs_the_export(qapp, tmp_path):
+    from pysternblot.ui import export_dialog
+
     win, project, _previews = tp._ecl_window(tmp_path)
-    assert win.export_eps_btn.text() == "Export EPS"
     dest = tmp_path / "button.eps"
-    with patch.object(export_mixin.QFileDialog, "getSaveFileName", return_value=(str(dest), "")), \
+
+    def click_eps(dlg):
+        button = dlg.entry_buttons[export_dialog.JOURNAL_FIGURE]["eps"]
+        assert button.text() == "Export EPS…"
+        button.click()
+        return dlg.result()
+
+    with patch.object(export_dialog.ExportDialog, "exec", click_eps), \
+         patch.object(export_dialog, "load_last_purpose", return_value=None), \
+         patch.object(export_dialog, "save_last_purpose"), \
+         patch.object(export_mixin.QFileDialog, "getSaveFileName", return_value=(str(dest), "")), \
          patch.object(export_mixin.QMessageBox, "information"), \
          patch.object(export_mixin.QMessageBox, "critical") as critical, \
          patch.object(export_mixin.QMessageBox, "warning"):
-        win.export_eps_btn.click()
+        win.export_btn.click()
     assert not critical.called and dest.exists()
     assert [e.new_value["format"] for e in _exports(project)] == ["eps"]
 

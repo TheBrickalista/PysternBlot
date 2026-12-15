@@ -87,8 +87,8 @@ With a canvas:
   page or the journal's maximum height, when it is wider than the page, when
   the labels alone do not fit it, when a text size is outside the journal's
   range, or when a line is thinner than its minimum;
-- **Export PDF**, **Export SVG**, **Export EPS** and **Keep this version**
-  produce a page of exactly the panel's size; **Export PNG** renders it at the journal's dpi
+- the PDF, SVG and EPS exports and **Keep this version** produce a page of
+  exactly the panel's size; the PNG export renders it at the journal's dpi
   (300 dpi for a custom page). Each export records the page, the panel, the
   effective resolution of every image and the active warnings; the integrity
   reports list them.
@@ -100,26 +100,50 @@ example 7 pt for Nature). Each change is logged.
 The legend-zone PNG and the annotated context TIFF are not affected by the
 canvas: they stay in image pixels.
 
-## Publication exports
+## Exports
 
-| Button | Output |
+**Export…** opens one dialog for every export of the figure and of its
+original images. It is organised by what the export is for: choose a purpose
+on the left; on the right, each export has a button, what it is for and what
+you get. On the Figure tab the dialog opens on **Journal submission: figure**;
+on the [Original Image tab](original-image.md) it opens on **Original
+images**. Every purpose is available from both, and the dialog remembers the
+last purpose you chose from each tab. Choosing an export closes the dialog,
+then asks where to save, as before.
+
+| Purpose | Exports |
 |---|---|
-| **Export PNG** | Raster image — suitable for presentations and preprints |
-| **Export PDF** | Vector output — ready for submission |
-| **Export SVG** | Fully editable vector — open in Inkscape or Illustrator for final layout |
-| **Export EPS** | Vector EPS for journals that require it (e.g. JCB, PLOS). Same page and images as the PDF; text is converted to outlines, so no fonts are needed. To edit text, use the PDF or SVG export |
+| **Journal submission: figure** | PDF, EPS, PNG. The dialog shows the current canvas, or says that without one the size follows the images, with a **Canvas…** button |
+| **Journal submission: supporting files** | Blot transparency, all source files, integrity report |
+| **Presentation / slides** | PNG |
+| **Editing in a vector app** | PDF, SVG |
+| **Audit / review** | Integrity report, detailed report |
+| **Original images** | Annotated context TIFF (current blot or all), Zone + Legend, source file (current blot or all); see the [Original Image tab](original-image.md) |
 
-## Integrity exports
+Which formats a journal accepts varies: check the journal's author
+guidelines.
 
-| Button | Output |
+### Figure exports
+
+| Export | Output |
 |---|---|
-| **Export Integrity Report** | A provenance record covering SHA-256 hashes, crop coordinates, display levels (per channel for NIR blots), the operation log, and bit-depth and lossy-source flags |
-| **Export Detailed Report** | An extended report with full per-operation detail |
-| **Export Blot Transparency…** | A PDF of the full, uncropped membranes, with the integrity report it cites (see below) |
+| **PNG** | Raster image, e.g. for slides, posters or preprints |
+| **PDF** | Vector output with text kept as text, and the figure's images as displayed (8-bit), without compression loss |
+| **SVG** | Vector output with editable text, for a vector app (e.g. Inkscape, Illustrator) |
+| **EPS** | For journals that require EPS. Same page and images as the PDF; text is converted to outlines, so no fonts are needed. To edit text, use the PDF or SVG export |
+
+### Integrity exports
+
+| Export | Output |
+|---|---|
+| **Integrity report** | A provenance record covering SHA-256 hashes, crop coordinates, display levels (per channel for NIR blots), the operation log, and bit-depth and lossy-source flags |
+| **Detailed report** | An extended report with full per-operation detail |
+| **Blot transparency** | A PDF of the full, uncropped membranes, with the integrity report it cites (see below) |
 
 ### Blot transparency PDF
 
-**Export Blot Transparency…** prepares the full, uncropped blots that the
+**Export Blot Transparency…** (in **Export…**, under **Journal submission:
+supporting files**) prepares the full, uncropped blots that the
 Journal of Cell Science asks for under "Blot transparency", and that Nature
 and PLOS ask for as raw images. Choose the figure reference (for example
 *Fig. 2B*; it is the same value as the **Figure** field, and a change is
@@ -167,7 +191,7 @@ before export, reminding you to disclose the bit depth in any journal submission
 ## Opened from Pyblication
 
 When [Pyblication](../concepts/pyblication-plugin.md) opens a project for a
-panel, a **Keep this version** button appears next to **Export PDF** and in
+panel, a **Keep this version** button appears next to **Export…** and in
 the toolbar. It writes the final PDF to the panel file Pyblication watches,
 records it as an export, and saves the project. "Kept HH:MM:SS · name ·
 sha…" stays in the status bar until the next Keep.

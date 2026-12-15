@@ -183,7 +183,7 @@ class TestActionVisibility:
         assert str(target) in win.send_to_pyblication_btn.toolTip()
         assert not win.findChildren(QMenuBar)
 
-    def test_button_sits_next_to_export_pdf(self, sending):
+    def test_button_sits_next_to_export(self, sending):
         from PySide6.QtWidgets import QLayout
 
         win, _project, _target = sending
@@ -197,10 +197,10 @@ class TestActionVisibility:
                     return found
             return None
 
-        root = win.export_pdf_btn.parentWidget().layout()
-        layout = holding(root, win.export_pdf_btn)
+        root = win.export_btn.parentWidget().layout()
+        layout = holding(root, win.export_btn)
         assert isinstance(layout, QLayout)
-        index = layout.indexOf(win.export_pdf_btn)
+        index = layout.indexOf(win.export_btn)
         assert layout.itemAt(index + 1).widget() is win.send_to_pyblication_btn
 
     def test_unknown_project_opens_normally_action_disabled(self, qapp, tmp_path, dialogs):

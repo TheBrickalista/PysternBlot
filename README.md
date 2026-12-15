@@ -181,7 +181,7 @@ of a manuscript. PysternBlot works with it without depending on it:
 - **Edit.** Pyblication opens the right project with `--project <id>`.
 - **Keep this version.** When Pyblication starts PysternBlot with
   `--project <id> --export-to <panel>.pdf`, a **Keep this version** button
-  appears in the toolbar and next to **Export PDF** on the Final Result tab. It
+  appears in the toolbar and next to **Export…** on the Figure tab. It
   writes the final PDF straight to the panel file Pyblication watches, and
   Pyblication records it as a new panel version. The file is written
   atomically, and it only replaces a previous export of the same project. Each

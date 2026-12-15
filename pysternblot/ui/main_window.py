@@ -55,7 +55,7 @@ from ..update_check import (
     OUTCOME_UPDATE_AVAILABLE, OUTCOME_UP_TO_DATE, describe_failure,
     should_show_auto_failure,
 )
-from . import update_prefs
+from . import export_dialog, update_prefs
 
 try:
     _APP_VERSION = _pkg_version("pysternblot")
@@ -67,6 +67,8 @@ _log = logging.getLogger(__name__)
 
 _CLIPPING_STYLE_OK = "color:#6b7280;"
 _CLIPPING_STYLE_WARN = "color:#b45309;font-weight:bold;"
+EXPORT_BUTTON_TOOLTIP = ("Export the figure, its supporting files or this blot, "
+                         "chosen by what you need it for")
 
 
 def _clip_pct(fraction: float) -> str:
@@ -454,13 +456,11 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.canvas_btn.clicked.connect(self.open_canvas_dialog)
         final_top.addWidget(self.canvas_btn)
 
-        self.export_png_btn = QPushButton("Export PNG")
-        self.export_png_btn.clicked.connect(self.export_final_png)
-        final_top.addWidget(self.export_png_btn)
-
-        self.export_pdf_btn = QPushButton("Export PDF")
-        self.export_pdf_btn.clicked.connect(self.export_final_pdf)
-        final_top.addWidget(self.export_pdf_btn)
+        # Every export, chosen by purpose (ui/export_dialog.py).
+        self.export_btn = QPushButton("Export…")
+        self.export_btn.setToolTip(EXPORT_BUTTON_TOOLTIP)
+        self.export_btn.clicked.connect(lambda: self.open_export_dialog(export_dialog.FIGURE))
+        final_top.addWidget(self.export_btn)
 
         # Shown only when launched with --export-to (enable_keep).
         self.keep_btn = QPushButton("Keep this version")
@@ -469,33 +469,6 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         final_top.addWidget(self.keep_btn)
         # Kept for compatibility: the button was "Send to Pyblication".
         self.send_to_pyblication_btn = self.keep_btn
-
-        self.export_svg_btn = QPushButton("Export SVG")
-        self.export_svg_btn.clicked.connect(self.export_final_svg)
-        final_top.addWidget(self.export_svg_btn)
-
-        self.export_eps_btn = QPushButton("Export EPS")
-        self.export_eps_btn.setToolTip(
-            "Vector EPS for journals that require it: text converted to outlines "
-            "(to edit text, export PDF or SVG)")
-        self.export_eps_btn.clicked.connect(self.export_final_eps)
-        final_top.addWidget(self.export_eps_btn)
-
-        self.export_integrity_btn = QPushButton("Export Integrity Report")
-        self.export_integrity_btn.clicked.connect(self.export_integrity_report)
-        final_top.addWidget(self.export_integrity_btn)
-
-        self.export_detailed_integrity_btn = QPushButton("Export Detailed Report")
-        self.export_detailed_integrity_btn.clicked.connect(self.export_detailed_integrity_report)
-        final_top.addWidget(self.export_detailed_integrity_btn)
-
-        self.export_transparency_btn = QPushButton("Export Blot Transparency…")
-        self.export_transparency_btn.setToolTip(
-            "A PDF with the full, uncropped membrane of every blot and channel in the figure, "
-            "with molecular-weight markers (Journal of Cell Science \u201cBlot transparency\u201d), "
-            "and the integrity report it cites")
-        self.export_transparency_btn.clicked.connect(self.export_blot_transparency)
-        final_top.addWidget(self.export_transparency_btn)
 
         final_top.addStretch(1)
 
@@ -604,46 +577,11 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.legend_zone_side_combo.currentIndexChanged.connect(self._on_legend_zone_side_changed)
         prov_row2.addWidget(self.legend_zone_side_combo)
 
-        self.export_legend_zone_btn = QPushButton("Export Zone + Legend")
-        self.export_legend_zone_btn.setToolTip(
-            "Export the Legend export zone region with the panel legend drawn above it."
-        )
-        self.export_legend_zone_btn.clicked.connect(self.export_legend_zone_png)
-        prov_row2.addWidget(self.export_legend_zone_btn)
-
-        self.export_original_tiff_btn = QPushButton("Export Annotated Context TIFF")
-        self.export_original_tiff_btn.setToolTip(
-            "Renders the original image with the current display settings applied and the "
-            "crop rectangle and MW markers burned in. For the unmodified source file, use "
-            "\"Export Source File\" instead."
-        )
-        self.export_original_tiff_btn.clicked.connect(self.export_current_original_tiff)
-        prov_row2.addWidget(self.export_original_tiff_btn)
-
-        self.export_all_original_tiff_btn = QPushButton("Export All Annotated Context")
-        self.export_all_original_tiff_btn.setToolTip(
-            "Renders every blot's original image with the current display settings applied "
-            "and the crop rectangle and MW markers burned in. For the unmodified source "
-            "files, use \"Export All Source Files\" instead."
-        )
-        self.export_all_original_tiff_btn.clicked.connect(self.export_all_original_tiffs)
-        prov_row2.addWidget(self.export_all_original_tiff_btn)
-
-        self.export_source_asset_btn = QPushButton("Export Source File")
-        self.export_source_asset_btn.setToolTip(
-            "Exports the imported file byte for byte, with no display settings, "
-            "annotations or format conversion applied."
-        )
-        self.export_source_asset_btn.clicked.connect(self.export_current_source_asset)
-        prov_row2.addWidget(self.export_source_asset_btn)
-
-        self.export_all_source_assets_btn = QPushButton("Export All Source Files")
-        self.export_all_source_assets_btn.setToolTip(
-            "Exports the imported file byte for byte, with no display settings, "
-            "annotations or format conversion applied."
-        )
-        self.export_all_source_assets_btn.clicked.connect(self.export_all_source_assets)
-        prov_row2.addWidget(self.export_all_source_assets_btn)
+        self.prov_export_btn = QPushButton("Export…")
+        self.prov_export_btn.setToolTip(EXPORT_BUTTON_TOOLTIP)
+        self.prov_export_btn.clicked.connect(
+            lambda: self.open_export_dialog(export_dialog.ORIGINAL_IMAGE))
+        prov_row2.addWidget(self.prov_export_btn)
 
         prov_row2.addStretch(1)
 
@@ -2033,6 +1971,37 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
             lowest = min(im.effective_ppi for im in panel.images)
             text += f" · images at {lowest:.0f} ppi or more"
         self.canvas_status_label.setText(text)
+
+    def _export_dialog_blot_name(self) -> str | None:
+        """The current blot's name as the Original Image tab shows it, or
+        None when there is no blot."""
+        blot = self._get_active_blot()
+        if blot is None:
+            return None
+        if blot.display_name:
+            return blot.display_name
+        asset = self.current_project.assets.get(blot.asset_sha256)
+        if asset and asset.original_source_path:
+            return Path(asset.original_source_path).name
+        return blot.id
+
+    def open_export_dialog(self, context: str) -> None:
+        """Export… (Figure and Original Image tabs): choose an export by
+        purpose, then run the existing export method, after the dialog has
+        closed, exactly as its button did."""
+        project = self.current_project
+        unrecognized = project is not None and unrecognized_canvas(project) is not None
+        has_canvas = project is not None and project.panel.canvas is not None
+        dlg = export_dialog.ExportDialog(
+            context,
+            canvas_text=self.canvas_status_label.text() if (has_canvas or unrecognized) else None,
+            canvas_prefix=not unrecognized,
+            blot_name=self._export_dialog_blot_name(),
+            parent=self,
+        )
+        if dlg.exec() != QDialog.Accepted or dlg.chosen_method is None:
+            return
+        getattr(self, dlg.chosen_method)()
 
     def open_canvas_dialog(self) -> None:
         """Canvas… button: choose the canvas, applied as one user action:

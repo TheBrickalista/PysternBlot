@@ -80,6 +80,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `pysternblot.integrity_report.v4` and
   `pysternblot.detailed_integrity_report.v4`. Every v3 field is kept with the
   same meaning and value; v4 only adds fields.
+- **One Export… dialog, organised by purpose.** The twelve export buttons on
+  the Figure and Original Image tabs are replaced by one **Export…** button on
+  each tab. Both open the same dialog, which lists what an export is for:
+  Journal submission: figure; Journal submission: supporting files;
+  Presentation / slides; Editing in a vector app; Audit / review; and
+  Original images. For each purpose it shows the exports, each with what it
+  is for and what you get. From the Figure tab the dialog opens on Journal
+  submission: figure, which shows the canvas and has a **Canvas…** button.
+  From the Original Image tab it opens on Original images, which names the
+  current blot and is unavailable when the project has no blot. The dialog
+  remembers the last purpose chosen from each tab. Choosing an export closes
+  the dialog and runs the same export as before, with the same file dialogs,
+  checks, records and messages. The legend export zone, MW markers and side
+  controls, Canvas…, Refresh and Outline stay in their tabs. Library exports
+  are unchanged.
 
 ### Fixed
 - **Integrity reports exported from the Figure tab are recorded with their

@@ -18,6 +18,7 @@ from .models import (
     AssetEntry,
     BlotChannel,
     CropTemplate,
+    LabLibrary,
     MarkerBand,
     MarkerSet,
     MarkerSetLibrary,
@@ -855,6 +856,10 @@ def _on_disk_format_version(path: Path) -> int | None:
         return None
 
 
+def _lab_library_text(library: LabLibrary) -> str:
+    return dumps_strict(library.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+
+
 @dataclass
 class Workspace:
     root: Path
@@ -906,6 +911,35 @@ class Workspace:
                 )
             ])
             marker_sets.write_text(default.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+        # Lab book library (antibodies, method presets): created empty.
+        lab_library = self.lab_library_file
+        if not lab_library.exists():
+            atomic_write_text(lab_library, _lab_library_text(LabLibrary()))
+
+    @property
+    def lab_library_file(self) -> Path:
+        return self.presets_dir / "lab_library.json"
+
+    def read_lab_library(self) -> tuple[LabLibrary, str | None]:
+        """(library, None), or (empty library, why) if the file cannot be
+        read or is not a valid library. The file is never overwritten here:
+        a library that does not load is left as it is, for the user to fix."""
+        self.ensure()
+        path = self.lab_library_file
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return LabLibrary.model_validate(data), None
+        except (OSError, UnicodeDecodeError, ValueError) as e:   # ValidationError is a ValueError
+            return LabLibrary(), f"{path} could not be read: {e}"
+
+    def load_lab_library(self) -> LabLibrary:
+        """The library; empty if its file cannot be read (see read_lab_library)."""
+        return self.read_lab_library()[0]
+
+    def save_lab_library(self, library: LabLibrary) -> None:
+        self.ensure()
+        atomic_write_text(self.lab_library_file, _lab_library_text(library))
 
     def import_asset(self, src_path: str) -> tuple[str, Path]:
         self.ensure()

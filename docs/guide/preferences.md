@@ -53,3 +53,27 @@ The entries appear in a reorderable list. Controls:
 | **Move up** / **Move down** | Reorder entries |
 
 Entries can also be reordered by dragging. Changes save immediately.
+
+## Lab book library
+
+Next to the saved dropdown entries, the **Lab book library** keeps the
+antibodies and method presets (blocking, transfer, imaging, gel, other) you
+use across projects. Choose **Antibodies** or **Method presets**, then an
+entry:
+
+| Button | Action |
+|---|---|
+| **New** | A new entry, named as you type |
+| **Duplicate** | A copy of the selected entry |
+| **Delete** | Remove the entry from the library; projects keep their own copies |
+| **Save** | Save your changes to the selected entry |
+
+Changes are kept until you click **Save**. If you switch to another entry,
+create, duplicate or delete one, leave Preferences or quit with changes not
+saved, PysternBlot asks whether to save them, discard them, or stay.
+
+A project copies an entry when you use it in the [Lab book tab](lab-book.md);
+editing the library never changes a project. The library is stored in
+`presets/lab_library.json` in your workspace. If that file cannot be read, the
+library shows why and is not edited (or overwritten) until the file is fixed
+or removed.

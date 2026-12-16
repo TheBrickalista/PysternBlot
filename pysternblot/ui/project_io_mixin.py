@@ -20,7 +20,7 @@ import json, zipfile
 
 import numpy as np
 
-from .. import overlay_display
+from .. import labbook, overlay_display
 from ..models import Blot, AssetEntry, OperationLogEntry, SaturationStats
 from ..image_utils import (
     JPEG_FILE,
@@ -254,6 +254,9 @@ class _ProjectIOMixin:
                     f"{who}. Changes are not saved."
                 )
             banner.setVisible(read_only)
+        lab_book_tab = getattr(self, "lab_book_tab", None)
+        if lab_book_tab is not None:
+            lab_book_tab.set_read_only(read_only)
         self.setWindowTitle("Pystern Blot — read-only" if read_only else "Pystern Blot")
 
     def _ask_lock_choice(self, holder) -> str:
@@ -494,6 +497,12 @@ class _ProjectIOMixin:
                     new_value=new,
                     note=f"Duplicate NIR channel numbers renumbered in file order: {files}.",
                 )
+                # Lab-book records keyed by channel_index follow their
+                # channels, in the same gesture (one entry, only if any),
+                # at the renumbering's own time.
+                labbook.remap_channel_links(
+                    project, b.id, old, new,
+                    timestamp_utc=project.operation_log[-1].timestamp_utc)
             if self._may_write(project):
                 self._guarded_save(project)
         finally:
@@ -521,6 +530,7 @@ class _ProjectIOMixin:
             self._handle_duplicate_nir_channels(self.current_project)
             self._sync_controls_from_project()
             self.legend_tab.bind(self.current_project, self._get_legend_suggestions, self._add_legend_suggestion)
+            getattr(self, "_bind_lab_book", lambda: None)()   # MainWindow (_LabBookMixin)
             # Must stay regenerate="all": crop previews are cached at
             # assets/<sha256>/preview_crop_<blot.id>[_ch<n>].tif, a key with no project
             # id, so two projects using the same image with the same blot id share one
@@ -544,6 +554,7 @@ class _ProjectIOMixin:
                 return
             self._sync_controls_from_project()
             self.legend_tab.bind(self.current_project, self._get_legend_suggestions, self._add_legend_suggestion)
+            getattr(self, "_bind_lab_book", lambda: None)()   # MainWindow (_LabBookMixin)
             # Must stay regenerate="all": crop previews are cached at
             # assets/<sha256>/preview_crop_<blot.id>[_ch<n>].tif, a key with no project
             # id, so two projects using the same image with the same blot id share one

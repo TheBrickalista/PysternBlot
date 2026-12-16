@@ -381,7 +381,7 @@ class TestReports:
         listed.write_text("x")
 
         report = build_integrity_report(project, ws, exported_files=[listed])
-        assert report["schema"] == "pysternblot.integrity_report.v4"
+        assert report["schema"] == "pysternblot.integrity_report.v5"
         assert [r["status"] for r in report["exports"]] == ["ok", "missing", "not_recorded", "listed"]
         listed_row = report["exports"][-1]
         assert listed_row["operation"] is None and listed_row["current_sha256"] == _sha(listed)
@@ -391,7 +391,7 @@ class TestReports:
         assert summary["total"] == 4
 
         detailed = build_detailed_integrity_report(project, ws)
-        assert detailed["schema"] == "pysternblot.detailed_integrity_report.v4"
+        assert detailed["schema"] == "pysternblot.detailed_integrity_report.v5"
         assert len(detailed["exports"]) == 3
 
     def test_html_table_and_strict_json(self, tmp_path):

@@ -273,8 +273,8 @@ class TestNirChannels:
         report = build_integrity_report(project, ws)
         detailed = build_detailed_integrity_report(project, ws)
 
-        assert report["schema"] == REPORT_SCHEMA == "pysternblot.integrity_report.v4"
-        assert detailed["schema"] == DETAILED_REPORT_SCHEMA == "pysternblot.detailed_integrity_report.v4"
+        assert report["schema"] == REPORT_SCHEMA == "pysternblot.integrity_report.v5"
+        assert detailed["schema"] == DETAILED_REPORT_SCHEMA == "pysternblot.detailed_integrity_report.v5"
         assert detailed["blots"] == report["blots"]
         assert len(detailed["blots"][0]["channels"]) == 2
 

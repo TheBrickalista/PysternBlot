@@ -43,6 +43,12 @@ archive — from before this check existed — still imports normally, with
 asset-level verification unchanged but no project-level guarantee; the import
 result reflects this rather than treating it as an error.
 
+The project's lab book (notes, loading plans, Methods records) is stored
+inside `project.json`, so this hash binds it as well: a changed note makes the
+project fail this check, and if the manifest was rewritten to match, the note
+is still reported `changed` against the hash its log entry recorded (see
+[the lab book](provenance.md#lab-book)).
+
 The archive's `format_version` is separate from each project's own
 `project.format_version`. A project saved by a newer PysternBlot, in a project
 format this version doesn't know, is skipped on import and reported, so it is

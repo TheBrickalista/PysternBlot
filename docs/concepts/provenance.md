@@ -201,6 +201,92 @@ Journal of Cell Science, do not accept high-contrast blot images. The same
 figures appear live next to the levels controls ("Clipped: …"), amber when
 the rule fires. They are display-only and change nothing in the project.
 
+(lab-book)=
+## The lab book
+
+A project can carry a lab book (`lab_book` in `project.json`): Methods records
+(antibodies, method presets, what each blot or NIR channel was probed and
+imaged with), loading plans, and dated notes. It sits outside the panel, so it
+never changes the figure.
+
+Every change to it is logged. Notes are **append-only**: a correction or a
+withdrawal is a new version that names the previous version's hash in
+`supersedes_sha256`; no version is ever edited or removed. Each version may
+carry an author: the name or initials typed in Preferences, stored as plain
+text and **not verified**.
+
+The integrity report (schema v5, `lab_book`) gives the Methods records and
+plans in clear and each note version only as metadata (dates, author, links)
+and its SHA-256, never its text. It also checks every version
+(`labbook.verify_entries`):
+
+- **`ok`**: in sequence, linked to the previous version by hash, and matching
+  the hash its log entry recorded.
+- **`broken`**: versions out of sequence, or `supersedes_sha256` not the
+  previous version's hash.
+- **`changed`**: the version's hash differs from the one logged when it was
+  written (edited outside PysternBlot).
+- **`unlogged`**: no log entry records the version.
+- **`missing`**: the log records a version that the lab book no longer holds.
+
+**Dates come from the computer's clock; this is tamper-evident, not
+tamper-proof.** `created_utc` and the log's timestamps are whatever the
+computer's clock said, not trusted timestamps, and, as for the operation log
+hash chain, someone who edits the project and recomputes every hash is not
+detected.
+
+### Salted note hashes
+
+A short note ("ok", "failed") could be recovered from a published hash by
+trying candidate texts. Each note version therefore carries a `salt`: 16
+random bytes, written as 32 lowercase hexadecimal characters, new for every
+version. The salt is part of the hashed version but is stored only in
+`project.json`. It never appears in a log entry, an integrity report
+(JSON or HTML, normal or detailed) or any export, so a published hash cannot be
+checked against guesses without the project itself.
+
+### Canonical form of lab-book hashes
+
+Every lab-book hash is the SHA-256, as 64 lowercase hexadecimal characters, of
+a canonical JSON text, encoded as UTF-8:
+
+```python
+text = json.dumps(obj, sort_keys=True, separators=(",", ":"),
+                  ensure_ascii=False, allow_nan=False)
+digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+```
+
+PysternBlot computes it with `jsonsafe.dumps_strict(obj, sort_keys=True,
+separators=(",", ":"), ensure_ascii=False)`, which is `json.dumps` with
+`allow_nan=False` after replacing any non-finite float (NaN, ±Infinity) with
+`null`. Project files never hold non-finite floats (they are written as
+`null`), so for an object read from `project.json` the two are the same text.
+In detail:
+
+- **Keys** sorted at every level (Python's `sort_keys`, by code point).
+- **Separators** `,` and `:` with no whitespace.
+- **Strings** as UTF-8 characters, not `\u` escapes (`ensure_ascii=False`);
+  JSON's mandatory escapes (`"`, `\`, control characters) as Python's `json`
+  writes them.
+- **Numbers** as Python's `json` writes them: integers as integers, floats by
+  `repr` (`15.0`, not `15`).
+- **Every field is included**, `null` ones too, and any field a newer
+  PysternBlot added: `obj` is the object exactly as `project.json` stores it,
+  which PysternBlot writes with every field.
+
+What `obj` is for each hash:
+
+| Hash | Where it is published | `obj` | Salt |
+|---|---|---|---|
+| Note version | log entries `lab_book_entry_added` / `_revised` (`new_value.sha256`), report `lab_book.entries.items[].sha256`, the next version's `supersedes_sha256` | the version: one object of `lab_book.entries` | included (it is a field of the version) |
+| All note versions | report `lab_book.entries.sha256` | the array `lab_book.entries`, in stored order | included |
+| Loading plan | report `lab_book.gels[].sha256` | one object of `lab_book.gels` | none (plans have no salt) |
+| Whole lab book | report `lab_book.sha256` | the object `lab_book` | included (through `entries`) |
+
+To recompute one from a project: parse `project.json` with Python's `json`,
+take the object named in the table, and apply the code above. Reports never
+carry the salts, so only a holder of `project.json` can do this.
+
 ## Integrity as a consequence, not a feature
 
 Everything above runs in the background of ordinary figure preparation. As a

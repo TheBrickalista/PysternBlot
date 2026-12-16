@@ -56,8 +56,8 @@ one `figure_reference_changed` entry (old → new) and a save; the Figure tab's
 field calls it. The integrity report carries it as `panel.figure_reference`
 (null when unset); the HTML report shows it only when set.
 
-`Project` also holds `assets: dict[sha256, AssetEntry]`, `marker_sets`, and
-`operation_log`. `ProjectMeta` (the lightweight record stored alongside each
+`Project` also holds `assets: dict[sha256, AssetEntry]`, `marker_sets`,
+`operation_log` and `lab_book` (see *Lab book* below). `ProjectMeta` (the lightweight record stored alongside each
 project) carries `is_archived: bool = False`, which soft-hides a project from
 the library while leaving it on disk.
 
@@ -378,7 +378,10 @@ controls (`levels_clipping_readout()`), measured from the preview render
 through `ensure_blot_crop_preview(on_render=...)`; it is display-only.
 
 A detailed variant embeds the full chronological operation log. The schema is
-`pysternblot.integrity_report.v4` (`…detailed_integrity_report.v4`).
+`pysternblot.integrity_report.v5` (`…detailed_integrity_report.v5`): v4 plus
+the top-level `lab_book` section (`labbook.lab_book_report()`, see *Lab book*
+below), `{"present": false}` for a project without one. The HTML report shows
+its Lab book section only when there is a lab book.
 
 `write_integrity_html()` treats every report value as untrusted, since labels,
 names, ids, the operation log and acquisition metadata can come from an
@@ -476,6 +479,39 @@ their `model_dump()` dict, JSON-serialisable values as-is, anything else as
 hashed, so the stored value is exactly what the chain hashed. The log is
 persisted as part of `project.json`; each entry is hash-chained to the previous
 one (`logchain.py`).
+
+## Lab book (`labbook.py`)
+
+`Project.lab_book` (`models.LabBook`, 1.6.0): antibodies and method presets
+(project copies of library entries, `origin` naming the library entry),
+per-blot or per-channel `ProbeRecord`s, one `GelPlan` per gel, `GelLink`s from
+blots and channels to their gel with the range of gel lanes the figure shows,
+append-only `NotebookEntry` versions, and `attachments` (reserved, not yet
+written).
+
+- **Storage:** inside `project.json`, outside `panel`, so
+  `live_link.render_key` (panel, assets, marker sets) does not change with it.
+  `None` until first used; `storage.project_json_text` then leaves the key
+  out, so a project without a lab book is written exactly as 1.5.0 wrote it.
+  No format bump: 1.4.0/1.5.0 keep it as an unknown field (`_Model`) through
+  open, save and archive export.
+- **Loose on load:** the models check types only. Shape rules (values per
+  lane, lane ranges, duplicate ids) are reported by `labbook.problems()`, and
+  references that do not resolve (a removed blot, an unknown antibody) by
+  `probe_missing_references()` / `link_missing_references()`; nothing is
+  repaired or dropped, so a lab book never stops a project from opening.
+- **Notes:** `add_entry()` / `revise_entry()` / `withdraw_entry()` append a
+  version (new `salt`, `supersedes_sha256` = previous version's hash) and log
+  `lab_book_entry_added` / `lab_book_entry_revised` with its hash, author,
+  date and links, never its text or salt (the first lab-book change also logs
+  `lab_book_created`). `verify_entries()` is the single check of the notes
+  against themselves and the log (`ok`, `broken`, `changed`, `unlogged`,
+  `missing`); it is Qt-free so a command-line verifier can reuse it.
+- **Hashes:** `canonical_sha256()`; the exact canonical form, for third
+  parties, is in `docs/concepts/provenance.md` (*Canonical form of lab-book
+  hashes*).
+- **Report:** `lab_book_report()` copies named fields only, so a newer app's
+  unknown fields, note text and salts never reach a report.
 
 ## NIR multichannel fluorescence
 

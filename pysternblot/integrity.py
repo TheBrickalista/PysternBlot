@@ -26,6 +26,7 @@ from .image_utils import (
     source_crop_window,
 )
 from .jsonsafe import dumps_strict
+from .labbook import lab_book_report
 from .logchain import verify_log_chain
 from .migrations import unrecognized_canvas
 from .physical_scale import blot_scale_record, native_crop_size, scale_warnings
@@ -39,8 +40,10 @@ from .storage import (
 )
 
 
-REPORT_SCHEMA = "pysternblot.integrity_report.v4"
-DETAILED_REPORT_SCHEMA = "pysternblot.detailed_integrity_report.v4"
+# v5 (1.6.0): the lab_book section (labbook.lab_book_report); every v4 key
+# is unchanged.
+REPORT_SCHEMA = "pysternblot.integrity_report.v5"
+DETAILED_REPORT_SCHEMA = "pysternblot.detailed_integrity_report.v5"
 
 
 def _utc_now() -> str:
@@ -695,6 +698,9 @@ def build_integrity_report(
             _blot_record(workspace, project, blot)
             for blot in project.panel.blots
         ],
+        # {"present": false} without a lab book. Notes appear only as
+        # hashes: never their text or salt.
+        "lab_book": lab_book_report(project),
     }
 
     raw_canvas = unrecognized_canvas(project)
@@ -1093,6 +1099,142 @@ def _channel_row(blot_id: str, ch: dict[str, Any]) -> str:
         """
 
 
+_VERIFY_STYLE = {
+    "ok": "background:#dcfce7;color:#166534;font-weight:bold;",
+    "unlogged": "background:#fef3c7;color:#92400e;font-weight:bold;",
+    "missing": "background:#fee2e2;color:#991b1b;font-weight:bold;",
+    "changed": "background:#fee2e2;color:#991b1b;font-weight:bold;",
+    "broken": "background:#fee2e2;color:#991b1b;font-weight:bold;",
+}
+
+
+def _lb_table(headers: list[str], rows: list[list[Any]]) -> str:
+    """A table of escaped values; '' when there are no rows."""
+    if not rows:
+        return ""
+    head = "".join(f"<th>{_esc(h)}</th>" for h in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{_esc(v, blank_none=True)}</td>" for v in row) + "</tr>"
+        for row in rows
+    )
+    return f"<table>\n<thead><tr>{head}</tr></thead>\n<tbody>\n{body}\n</tbody>\n</table>\n"
+
+
+def _lb_links(links: list[dict[str, Any]]) -> str:
+    parts = []
+    for link in links or []:
+        if link.get("kind") == "gel":
+            text = f"gel {link.get('gel_id')}"
+        else:
+            text = f"blot {link.get('blot_id')}"
+            if link.get("channel_index") is not None:
+                text += f" ch{link.get('channel_index')}"
+        if link.get("missing"):
+            text += " (missing)"
+        parts.append(text)
+    return ", ".join(parts)
+
+
+def _lb_missing(record: dict[str, Any]) -> str:
+    missing = record.get("missing_references") or []
+    return "missing: " + ", ".join(missing) if missing else ""
+
+
+def _lab_book_html(lab_book: dict[str, Any]) -> str:
+    """The report's Lab book section; '' without a lab book, so such a
+    report is unchanged. Notes appear only as hashes and metadata."""
+    if not lab_book.get("present"):
+        return ""
+    from .labbook import AUTHOR_NOTE, CLOCK_NOTE
+
+    out = [
+        "<h2>Lab book</h2>",
+        (f'<p style="background:#f3f4f6;padding:6px;">{_esc(CLOCK_NOTE)} '
+         "Notes are shown by their hash only, never their text.</p>"),
+        f"<p><strong>Lab book SHA-256:</strong> <code>{_esc(lab_book.get('sha256'))}</code></p>",
+    ]
+    for problem in lab_book.get("problems") or []:
+        out.append(f'<p style="{_AMBER}padding:6px;">⚠ {_esc(problem)}</p>')
+
+    antibodies = lab_book.get("antibodies") or []
+    if antibodies:
+        out.append("<h3>Antibodies</h3>")
+        out.append(_lb_table(
+            ["ID", "Kind", "Name", "Target", "Host", "Clonality", "Clone", "Conjugate",
+             "Supplier", "Cat. no.", "Lot", "RRID", "RRID check"],
+            [[a.get("id"), a.get("kind"), a.get("name"), a.get("target"), a.get("host"),
+              a.get("clonality"), a.get("clone"), a.get("conjugate"), a.get("supplier"),
+              a.get("catalog_number"), a.get("lot"), a.get("rrid"), a.get("rrid_status")]
+             for a in antibodies]))
+    methods = lab_book.get("methods") or []
+    if methods:
+        out.append("<h3>Methods</h3>")
+        out.append(_lb_table(["ID", "Kind", "Name", "Details"],
+                             [[m.get("id"), m.get("kind"), m.get("name"), m.get("text")]
+                              for m in methods]))
+    probes = lab_book.get("probes") or []
+    if probes:
+        out.append("<h3>Blots and channels</h3>")
+        out.append(_lb_table(
+            ["Blot", "Channel", "Primary", "Dilution", "Incubation", "Secondary", "Dilution",
+             "Amount loaded", "Blocking", "Transfer", "Imaging", "Imaging note", "References"],
+            [[p.get("blot_id"), p.get("channel_index"), p.get("primary_antibody_id"),
+              p.get("primary_dilution"), p.get("primary_incubation"),
+              p.get("secondary_antibody_id"), p.get("secondary_dilution"),
+              p.get("amount_loaded"), p.get("blocking_id"), p.get("transfer_id"),
+              p.get("imaging_id"), p.get("imaging_note"), _lb_missing(p)]
+             for p in probes]))
+    for gel in lab_book.get("gels") or []:
+        categories = list(gel.get("categories") or [])
+        out.append(f"<h3>Loading plan: {_esc(gel.get('name') or gel.get('gel_id'))}</h3>")
+        out.append(f"<p>Gel ID: {_esc(gel.get('gel_id'))} · SHA-256: "
+                   f"<code>{_esc(gel.get('sha256'))}</code></p>")
+        rows = []
+        for n, lane in enumerate(gel.get("lanes") or [], start=1):
+            values = list(lane.get("values") or [])
+            rows.append([n, lane.get("sample")] + values
+                        + [""] * (len(categories) - len(values))
+                        + [lane.get("volume_ul"), lane.get("protein_ug"),
+                           "yes" if lane.get("ladder") else "", lane.get("marker_set_id"),
+                           lane.get("note")])
+        out.append(_lb_table(["Lane", "Sample"] + categories
+                             + ["Volume (µL)", "Protein (µg)", "Ladder", "Marker set", "Note"],
+                             rows))
+    links = lab_book.get("gel_links") or []
+    if links:
+        out.append("<h3>Gels of the blots and channels</h3>")
+        out.append(_lb_table(
+            ["Blot", "Channel", "Gel", "Lanes in the figure", "References"],
+            [[link.get("blot_id"), link.get("channel_index"), link.get("gel_id"),
+              f"{link.get('first_lane')}–{link.get('last_lane')}", _lb_missing(link)]
+             for link in links]))
+
+    entries = lab_book.get("entries") or {}
+    status = entries.get("verification") or "ok"
+    out.append("<h3>Notes</h3>")
+    out.append(f'<p style="{_VERIFY_STYLE.get(status, "")}padding:6px;">'
+               f"{_esc(entries.get('verification_message'))}</p>")
+    items = entries.get("items") or []
+    if items:
+        out.append(f"<p>{_esc(AUTHOR_NOTE)}</p>")
+        out.append(_lb_table(
+            ["Note", "Version", "Written (UTC)", "Experiment date",
+             "Author (as typed, not verified)", "SHA-256", "Supersedes", "Withdrawn",
+             "Links", "Check"],
+            [[i.get("entry_id"), i.get("version"), i.get("created_utc"),
+              i.get("experiment_date"), i.get("author"), i.get("sha256"),
+              i.get("supersedes_sha256"), "yes" if i.get("withdrawn") else "",
+              _lb_links(i.get("links")), i.get("status")]
+             for i in items]))
+    missing = entries.get("missing") or []
+    if missing:
+        out.append(_lb_table(
+            ["Note", "Version", "Logged SHA-256", "Check"],
+            [[m.get("entry_id"), m.get("version"), m.get("logged_sha256"), "missing"]
+             for m in missing]))
+    return "\n".join(out) + "\n"
+
+
 def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
     path = Path(path)
 
@@ -1220,6 +1362,7 @@ def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:
 """
 
     exports_section = _canvas_html(report.get("panel") or {}) + _exports_html(report.get("exports") or [])
+    lab_book_section = _lab_book_html(report.get("lab_book") or {})
 
     panel_scale_warnings = (report.get("panel") or {}).get("physical_scale_warnings") or []
     scale_warnings_html = "".join(
@@ -1288,7 +1431,7 @@ code {{ font-size: 11px; word-break: break-all; }}
 </table>
 
 {exports_section}
-
+{lab_book_section}
 {operation_section}
 
 <h2>Machine-readable report</h2>

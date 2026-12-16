@@ -58,15 +58,18 @@ def project_json_text(project: Project) -> str:
       loading (migrate_project_dict) gives it.
     - A stored canvas this version does not recognise is written back
       unchanged at panel.canvas until the user sets or removes the canvas.
+    - Without a lab book (lab_book None) the key is left out, so the
+      project is written exactly as before lab books existed.
     """
     flush_canvas_conversion(project, _utc_now_iso())
     in_memory = project.project.format_version
     project.project.format_version = required_format_version(project)
+    exclude = {"lab_book"} if project.lab_book is None else None
     try:
         raw_canvas = unrecognized_canvas(project)
         if raw_canvas is None:
-            return project.model_dump_json(indent=2)
-        data = project.model_dump(mode="json")
+            return project.model_dump_json(indent=2, exclude=exclude)
+        data = project.model_dump(mode="json", exclude=exclude)
         data["panel"]["canvas"] = raw_canvas
         return json.dumps(data, indent=2, ensure_ascii=False)
     finally:

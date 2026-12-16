@@ -8,6 +8,29 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **Lab book data model** (no user interface yet). A project can now hold a
+  lab book: antibodies and method presets, what each blot or NIR channel was
+  probed and imaged with, one loading plan per gel, and dated notes. Notes are
+  append-only: a correction or withdrawal is a new version linked to the
+  previous one by its hash, and each version may name its author (plain
+  text, not verified). Every change is recorded in the project's log; a note
+  is logged by its hash, never its text. The lab book is stored in
+  `project.json` and travels in `.pbarchive` files. A project without a lab
+  book is saved exactly as before, and 1.4.0 and 1.5.0 keep a lab book they
+  do not know when they open, save or archive a project.
+
+### Changed
+- **Integrity report schema v5.** The report (JSON and HTML, normal and
+  detailed) gains a `lab_book` section: the Methods records and loading plans
+  in clear, and each note version's date, author, links and SHA-256 with a
+  check of every version against its log entry. Note text and the random salt
+  that protects short notes from being guessed from their hash are never in a
+  report. Dates come from the computer's clock: tamper-evident, not
+  tamper-proof. Without a lab book the section is `{"present": false}` and
+  the HTML report is unchanged apart from the schema name, which also appears
+  on the Blot transparency cover page.
+
 ---
 
 ## [1.5.0] — 2026-12-16

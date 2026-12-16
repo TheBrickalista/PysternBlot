@@ -27,8 +27,11 @@ a version. Each call logs its change (logchain.append_log_entry) with the
 version's hash, never its text or salt. verify_entries() is the one check of
 the notes against themselves and against the log (reused by the CLI).
 
-This module changes a project only through add_entry / revise_entry; the
-UI adds its read-only and edit-lock checks before calling them.
+This module changes a project only through its mutation functions
+(add_entry, revise_entry, copy_from_library, change_record, set_probe_field,
+...), each logging one entry per call (plus lab_book_created the first
+time). The UI adds its read-only and edit-lock checks before calling them
+and saves after.
 """
 
 from __future__ import annotations
@@ -47,10 +50,15 @@ from .jsonsafe import dumps_strict
 from .logchain import append_log_entry
 from .models import (
     LAB_BOOK_SCHEMA,
+    AntibodyRecord,
     EntryLink,
     LabBook,
+    LabLibrary,
+    LibraryOrigin,
+    MethodPreset,
     NotebookEntry,
     OperationLogEntry,
+    ProbeRecord,
     Project,
 )
 
@@ -460,6 +468,12 @@ def problems(project: Project) -> list[str]:
                 value = getattr(lane, field)
                 if value is not None and not value >= 0:
                     out.append(f"Gel {gel.id}, lane {n}: {field} is not a non-negative number.")
+    for what, items in (("probe records", lab_book.probes),
+                        ("gel links", lab_book.gel_links)):
+        for (blot_id, channel_index), n in duplicate_keys(items).items():
+            out.append(f"{n} {what} for blot {blot_id}"
+                       + (f" channel {channel_index}" if channel_index is not None else "")
+                       + ": edits to it are refused until all but one are removed.")
     gels = {g.id: g for g in lab_book.gels}
     for link in lab_book.gel_links:
         gel = gels.get(link.gel_id)
@@ -570,3 +584,424 @@ def lab_book_report(project: Project) -> dict[str, Any]:
         "problems": problems(project),
         "clock_note": CLOCK_NOTE,
     }
+
+
+# ---------------------------------------------------------------------------
+# Methods records (antibodies, method presets) and the library
+# ---------------------------------------------------------------------------
+
+RECORD_ADDED = "lab_book_record_added"
+RECORD_CHANGED = "lab_book_record_changed"
+RECORD_REMOVED = "lab_book_record_removed"
+PROBE_CHANGED = "probe_record_changed"
+PROBE_REMOVED = "probe_record_removed"
+LINKS_REMAPPED = "lab_book_links_remapped"
+
+ANTIBODY, METHOD = "antibody", "method"
+_KINDS = {
+    ANTIBODY: ("antibodies", AntibodyRecord, "ab_"),
+    METHOD: ("methods", MethodPreset, "meth_"),
+}
+# Fields a user edits (never id or origin).
+RECORD_FIELDS = {
+    ANTIBODY: ("kind", "name", "target", "host", "clonality", "clone", "conjugate",
+               "supplier", "catalog_number", "lot", "rrid"),
+    METHOD: ("kind", "name", "text"),
+}
+PROBE_FIELDS = ("primary_antibody_id", "primary_dilution", "primary_incubation",
+                "secondary_antibody_id", "secondary_dilution", "amount_loaded",
+                "blocking_id", "transfer_id", "imaging_id", "imaging_note")
+_PROBE_ANTIBODY_FIELDS = ("primary_antibody_id", "secondary_antibody_id")
+_PROBE_METHOD_FIELDS = ("blocking_id", "transfer_id", "imaging_id")
+
+
+class DuplicateKeyError(LookupError):
+    """More than one probe record for one blot or channel (e.g. a hand-edited
+    project.json). Never resolved by picking one: the user removes one."""
+
+    def __init__(self, blot_id: str, channel_index: int | None, records: list):
+        self.blot_id, self.channel_index, self.records = blot_id, channel_index, records
+        super().__init__(f"{len(records)} probe records for {probe_key(blot_id, channel_index)}.")
+
+
+class RecordInUseError(ValueError):
+    """A record cannot be removed: probe records or gel plans use it."""
+
+    def __init__(self, users: list[str]):
+        self.users = users
+        super().__init__("Used by " + "; ".join(users) + ".")
+
+
+def _records(container, kind: str) -> list:
+    return getattr(container, _KINDS[kind][0])
+
+
+def _new_record_id(kind: str, *taken: Iterable[str]) -> str:
+    used = {i for ids in taken for i in ids}
+    prefix = _KINDS[kind][2]
+    while True:
+        rid = prefix + uuid.uuid4().hex[:10]
+        if rid not in used:
+            return rid
+
+
+def find_record(lab_book: LabBook | LabLibrary | None, kind: str, record_id: str | None):
+    if lab_book is None or record_id is None:
+        return None
+    return next((r for r in _records(lab_book, kind) if r.id == record_id), None)
+
+
+def library_entry_sha256(entry) -> str:
+    """A library entry as copied: every field but origin."""
+    return canonical_sha256(entry.model_dump(mode="json", exclude={"origin"}))
+
+
+def _content(record) -> dict[str, Any]:
+    return record.model_dump(mode="json", exclude={"id", "origin"})
+
+
+def _record_field(kind: str) -> str:
+    return f"lab_book.{_KINDS[kind][0]}"
+
+
+def _normalise(kind: str, field: str, value: Any) -> Any:
+    if kind == ANTIBODY and field == "rrid":
+        # Normalised when well formed; otherwise kept as typed (stripped).
+        return parse_rrid(value)[0]
+    if isinstance(value, str) and field not in ("text",):
+        return value.strip()
+    return value
+
+
+def _log_record(project: Project, operation: str, kind: str, record_id: str, *,
+                field: str, old: Any, new: Any, timestamp_utc: str,
+                note: str | None = None) -> None:
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=operation, target_type="lab_book",
+        target_id=record_id, field=field, old_value=old, new_value=new, note=note,
+    ))
+
+
+def add_record(project: Project, kind: str, /, *, timestamp_utc: str, name: str = "",
+               **fields: Any):
+    """A new record of kind ANTIBODY or METHOD (positional: the record's own
+    "kind" field can be given in fields); logged lab_book_record_added."""
+    lab_book = ensure_lab_book(project, timestamp_utc)
+    _attr, model, _prefix = _KINDS[kind]
+    record = model(id=_new_record_id(kind, (r.id for r in _records(lab_book, kind))),
+                   name=name, **fields)
+    _records(lab_book, kind).append(record)
+    _log_record(project, RECORD_ADDED, kind, record.id, field=_record_field(kind),
+                old=None, new=record.model_dump(mode="json"), timestamp_utc=timestamp_utc)
+    return record
+
+
+def copy_from_library(project: Project, kind: str, entry, *, timestamp_utc: str):
+    """Copy one library entry into the project (only that entry), with its
+    origin; logged lab_book_record_added. The copy gets its own project id."""
+    lab_book = ensure_lab_book(project, timestamp_utc)
+    data = entry.model_dump(mode="json", exclude={"origin"})
+    data["id"] = _new_record_id(kind, (r.id for r in _records(lab_book, kind)))
+    data["origin"] = LibraryOrigin(library_entry_id=entry.id, copied_utc=timestamp_utc,
+                                   library_sha256=library_entry_sha256(entry)).model_dump()
+    record = _KINDS[kind][1].model_validate(data)
+    _records(lab_book, kind).append(record)
+    _log_record(project, RECORD_ADDED, kind, record.id, field=_record_field(kind),
+                old=None, new=record.model_dump(mode="json"), timestamp_utc=timestamp_utc,
+                note=f"Copied from library entry {entry.id}")
+    return record
+
+
+def change_record(project: Project, kind: str, record_id: str, field: str, value: Any, *,
+                  timestamp_utc: str) -> bool:
+    """Set one field of a project record; one lab_book_record_changed entry
+    (the whole record before and after, the field in the note). False, and
+    nothing logged, when the value does not change. An RRID is stored
+    normalised when parse_rrid accepts it, else as typed."""
+    if field not in RECORD_FIELDS[kind]:
+        raise ValueError(f"Not an editable {kind} field: {field!r}")
+    record = find_record(project.lab_book, kind, record_id)
+    if record is None:
+        raise KeyError(f"No {kind} {record_id!r} in the lab book.")
+    value = _normalise(kind, field, value)
+    if kind == ANTIBODY and field == "clonality" and value == "":
+        value = None
+    if getattr(record, field) == value:
+        return False
+    old = record.model_dump(mode="json")
+    candidate = type(record).model_validate({**old, field: value})   # ValueError if invalid
+    setattr(record, field, getattr(candidate, field))
+    _log_record(project, RECORD_CHANGED, kind, record_id,
+                field=f"{_record_field(kind)}[{record_id}]", old=old,
+                new=record.model_dump(mode="json"), timestamp_utc=timestamp_utc,
+                note=f"field: {field}")
+    return True
+
+
+def record_drift(record, library: LabLibrary, kind: str) -> str | None:
+    """None (no origin, or in step), "changed" (the library entry changed
+    since the copy and now differs from the record) or "gone" (no such
+    library entry any more)."""
+    origin = getattr(record, "origin", None)
+    if origin is None:
+        return None
+    entry = find_record(library, kind, origin.library_entry_id)
+    if entry is None:
+        return "gone"
+    if library_entry_sha256(entry) == origin.library_sha256:
+        return None
+    return "changed" if _content(entry) != _content(record) else None
+
+
+def update_differences(record, entry) -> list[tuple[str, Any, Any]]:
+    """(field, project value, library value) for every field that differs."""
+    mine, theirs = _content(record), _content(entry)
+    return [(k, mine.get(k), theirs.get(k)) for k in theirs if mine.get(k) != theirs.get(k)]
+
+
+def update_from_library(project: Project, kind: str, record_id: str, entry, *,
+                        timestamp_utc: str) -> bool:
+    """Replace a record's content with its library entry's (id kept, origin
+    renewed); one lab_book_record_changed. False if nothing would change."""
+    record = find_record(project.lab_book, kind, record_id)
+    if record is None:
+        raise KeyError(f"No {kind} {record_id!r} in the lab book.")
+    old = record.model_dump(mode="json")
+    data = {**entry.model_dump(mode="json", exclude={"origin"}), "id": record_id,
+            "origin": LibraryOrigin(library_entry_id=entry.id, copied_utc=timestamp_utc,
+                                    library_sha256=library_entry_sha256(entry)).model_dump()}
+    updated = type(record).model_validate(data)
+    same_origin = (record.origin is not None
+                   and record.origin.library_entry_id == entry.id
+                   and record.origin.library_sha256 == updated.origin.library_sha256)
+    if same_origin and _content(updated) == _content(record):
+        return False
+    records = _records(project.lab_book, kind)
+    records[records.index(record)] = updated
+    _log_record(project, RECORD_CHANGED, kind, record_id,
+                field=f"{_record_field(kind)}[{record_id}]", old=old,
+                new=updated.model_dump(mode="json"), timestamp_utc=timestamp_utc,
+                note=f"Updated from library entry {entry.id}")
+    return True
+
+
+def record_users(project: Project, kind: str, record_id: str) -> list[str]:
+    """What uses a record, as phrases ("probe of blot b1 (primary)")."""
+    lab_book = project.lab_book
+    if lab_book is None:
+        return []
+    fields = _PROBE_ANTIBODY_FIELDS if kind == ANTIBODY else _PROBE_METHOD_FIELDS
+    users = []
+    for probe in lab_book.probes:
+        for f in fields:
+            if getattr(probe, f) == record_id:
+                where = f"blot {probe.blot_id}" + (
+                    f" ch{probe.channel_index}" if probe.channel_index is not None else "")
+                users.append(f"{where} ({f.removesuffix('_id').replace('_antibody', '')})")
+    if kind == METHOD:
+        users += [f"gel {g.name or g.id} (gel preset)" for g in lab_book.gels
+                  if g.gel_preset_id == record_id]
+    return users
+
+
+def remove_record(project: Project, kind: str, record_id: str, *, timestamp_utc: str) -> None:
+    """Remove a record no probe record or gel uses (RecordInUseError
+    otherwise); logged lab_book_record_removed with the whole old value."""
+    record = find_record(project.lab_book, kind, record_id)
+    if record is None:
+        raise KeyError(f"No {kind} {record_id!r} in the lab book.")
+    users = record_users(project, kind, record_id)
+    if users:
+        raise RecordInUseError(users)
+    _records(project.lab_book, kind).remove(record)
+    _log_record(project, RECORD_REMOVED, kind, record_id,
+                field=f"{_record_field(kind)}[{record_id}]",
+                old=record.model_dump(mode="json"), new=None, timestamp_utc=timestamp_utc)
+
+
+def library_copy(record, library: LabLibrary, kind: str):
+    """A library entry made from a project record ("Save to library"): a
+    new library id, no origin. Touches neither the project nor its log."""
+    data = record.model_dump(mode="json", exclude={"origin"})
+    data["id"] = _new_record_id(kind, (r.id for r in _records(library, kind)))
+    return _KINDS[kind][1].model_validate(data)
+
+
+def replacing_library_entry(record, library: LabLibrary, kind: str):
+    """The record's content under an existing library entry's id (Save to
+    library, Replace)."""
+    data = record.model_dump(mode="json", exclude={"origin"})
+    data["id"] = record.origin.library_entry_id
+    return _KINDS[kind][1].model_validate(data)
+
+
+# ---------------------------------------------------------------------------
+# Probe records (per ECL blot or NIR channel)
+# ---------------------------------------------------------------------------
+
+def probe_key(blot_id: str, channel_index: int | None) -> str:
+    return blot_id if channel_index is None else f"{blot_id}/ch{channel_index}"
+
+
+def duplicate_keys(items) -> dict[tuple[str, int | None], int]:
+    """{(blot_id, channel_index): count} for keys held by more than one of
+    items (probe records or gel links), in first-occurrence order."""
+    counts: dict[tuple[str, int | None], int] = {}
+    for r in items:
+        key = (r.blot_id, r.channel_index)
+        counts[key] = counts.get(key, 0) + 1
+    return {k: n for k, n in counts.items() if n > 1}
+
+
+def find_probes(lab_book: LabBook | None, blot_id: str, channel_index: int | None) -> list:
+    """Every probe record for this blot or channel (normally zero or one)."""
+    if lab_book is None:
+        return []
+    return [p for p in lab_book.probes
+            if p.blot_id == blot_id and p.channel_index == channel_index]
+
+
+def find_probe(lab_book: LabBook | None, blot_id: str, channel_index: int | None):
+    """The probe record for this blot or channel, or None. Raises
+    DuplicateKeyError if there are several: one is never picked silently."""
+    found = find_probes(lab_book, blot_id, channel_index)
+    if len(found) > 1:
+        raise DuplicateKeyError(blot_id, channel_index, found)
+    return found[0] if found else None
+
+
+def probe_summary(lab_book: LabBook, probe) -> str:
+    """The probe record's filled fields in words (antibody and method ids
+    by name), to tell conflicting records apart; "empty" if none is set."""
+    parts = []
+    for field in PROBE_FIELDS:
+        value = getattr(probe, field)
+        if value in (None, ""):
+            continue
+        if field in _PROBE_ANTIBODY_FIELDS or field in _PROBE_METHOD_FIELDS:
+            kind = ANTIBODY if field in _PROBE_ANTIBODY_FIELDS else METHOD
+            record = find_record(lab_book, kind, value)
+            value = (record.name or record.id) if record is not None else f"{value} (missing)"
+        parts.append(f"{field.removesuffix('_id').replace('_', ' ')}: {value}")
+    return "; ".join(parts) or "empty"
+
+
+def remove_probe(project: Project, blot_id: str, channel_index: int | None, position: int,
+                 *, timestamp_utc: str):
+    """Remove one of several probe records for the same blot or channel
+    (position among find_probes(), from 0), logged probe_record_removed with
+    the removed record as old value. Only for a duplicate key: a single
+    record is edited, never removed. Returns the removed record."""
+    found = find_probes(project.lab_book, blot_id, channel_index)
+    if len(found) < 2:
+        raise ValueError(f"No conflict to resolve for {probe_key(blot_id, channel_index)}.")
+    probe = found[position]
+    project.lab_book.probes.remove(probe)
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=PROBE_REMOVED, target_type="lab_book",
+        target_id=blot_id, field=f"lab_book.probes[{probe_key(blot_id, channel_index)}]",
+        old_value=probe.model_dump(mode="json"), new_value=None,
+        note=f"Duplicate key: removed record {position + 1} of {len(found)}.",
+    ))
+    return probe
+
+
+def set_probe_field(project: Project, blot_id: str, channel_index: int | None, field: str,
+                    value: Any, *, timestamp_utc: str) -> bool:
+    """Set one field of a blot's (channel_index None) or NIR channel's probe
+    record, creating the record on first use; one probe_record_changed entry
+    (record before, null if new, and after). False, nothing logged, if the
+    value does not change. Raises DuplicateKeyError, nothing changed, if the
+    blot or channel has several records."""
+    if field not in PROBE_FIELDS:
+        raise ValueError(f"Not a probe record field: {field!r}")
+    if isinstance(value, str):
+        value = value.strip()
+    if field.endswith("_id") and value == "":
+        value = None
+    existing = find_probe(project.lab_book, blot_id, channel_index)
+    current = getattr(existing, field) if existing is not None else ProbeRecord(
+        blot_id=blot_id).model_dump()[field]
+    if current == value:
+        return False
+    lab_book = ensure_lab_book(project, timestamp_utc)
+    probe = find_probe(lab_book, blot_id, channel_index)
+    old = probe.model_dump(mode="json") if probe is not None else None
+    if probe is None:
+        probe = ProbeRecord(blot_id=blot_id, channel_index=channel_index)
+        lab_book.probes.append(probe)
+    setattr(probe, field, value)
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=PROBE_CHANGED, target_type="lab_book",
+        target_id=blot_id, field=f"lab_book.probes[{probe_key(blot_id, channel_index)}]",
+        old_value=old, new_value=probe.model_dump(mode="json"), note=f"field: {field}",
+    ))
+    return True
+
+
+def remap_channel_links(project: Project, blot_id: str, old_indices: list[int],
+                        new_indices: list[int], *, timestamp_utc: str) -> bool:
+    """After Blot.renumber_channels_in_file_order (old_indices -> new_indices,
+    by channel position), move this blot's probe records and gel links to
+    their channels' new indices, logged once as lab_book_links_remapped.
+
+    Each old index follows the first channel that had it (as
+    Blot.resolve_channel picks). A record on an index no channel had stays
+    missing: if the renumbering gave its index to a channel, it moves to an
+    index no channel and no other record has (above the new ones), records
+    that shared an index still sharing one, so it never attaches to a
+    channel it did not describe. Duplicate keys are kept, never merged.
+    Notes are append-only and keep their links. Every move is listed in the
+    entry's note. Nothing happens, and False is returned, if the lab book
+    has no probe record or gel link on one of this blot's channels."""
+    lab_book = project.lab_book
+    if lab_book is None:
+        return False
+    mapping: dict[int, int] = {}
+    for old, new in zip(old_indices, new_indices):
+        mapping.setdefault(old, new)
+    records = [r for r in (*lab_book.probes, *lab_book.gel_links)
+               if r.blot_id == blot_id and r.channel_index is not None]
+    if not records:
+        return False
+    channels_now = set(new_indices)
+    taken = channels_now | {r.channel_index for r in records}
+    candidate = max(new_indices, default=-1) + 1
+    for old in sorted({r.channel_index for r in records}):
+        if old not in mapping and old in channels_now:
+            while candidate in taken:
+                candidate += 1
+            mapping[old] = candidate
+            taken.add(candidate)
+    moves = [(r, r.channel_index, mapping.get(r.channel_index)) for r in records]
+    moved = []
+    for r, old, new in moves:
+        if new is not None and new != old:
+            reason = "" if old in old_indices else f" (no channel had ch{old})"
+            moved.append(f"{type(r).__name__} ch{old} -> ch{new}{reason}")
+            r.channel_index = new
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=LINKS_REMAPPED, target_type="lab_book",
+        target_id=blot_id, field="lab_book",
+        old_value={"blot_id": blot_id, "channel_indices": list(old_indices)},
+        new_value={"blot_id": blot_id, "channel_indices": list(new_indices)},
+        note=("Follows nir_channels_renumbered: " + ", ".join(moved)) if moved
+        else "Follows nir_channels_renumbered: no record moved.",
+    ))
+    return True
+
+
+def acquisition_lines(metadata: Any) -> list[str]:
+    """Read-only "key: value" lines for an asset's acquisition metadata
+    (nested values flattened one level); [] when there is none."""
+    if not isinstance(metadata, dict) or not metadata:
+        return []
+    lines = []
+    for key in sorted(metadata, key=str):
+        value = metadata[key]
+        if isinstance(value, dict):
+            value = ", ".join(f"{k}={v}" for k, v in value.items())
+        elif isinstance(value, (list, tuple)):
+            value = ", ".join(str(v) for v in value)
+        lines.append(f"{key}: {value}")
+    return lines

@@ -9,6 +9,26 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **Lab book tab** (after Legend), first part. **Blots & channels**: for each
+  ECL blot and NIR channel, the primary and secondary antibodies, dilutions,
+  incubation, amount loaded, blocking, transfer and imaging presets and an
+  imaging note, with the image file's own acquisition metadata shown
+  read-only. **Antibodies & methods**: the project's own copies of antibodies
+  (supplier, catalogue number, lot, RRID checked as you type, …) and method
+  presets, copied one at a time from your library, with a badge when the
+  library entry has changed since and a previewed **Update from library…**;
+  a record in use cannot be removed. Choosing a primary antibody offers to set
+  the blot's antibody name when it has none. Every change is recorded in the
+  project's log and saved; in read-only mode nothing can be changed, and an
+  edit that could not be saved keeps its text, outlined in amber. Two records
+  for the same blot or channel (from an edited `project.json`) are listed in
+  the integrity report and shown as a conflict: the row cannot be edited
+  until you remove one of them; nothing is resolved automatically.
+- **Preferences → Lab book library**: antibodies and method presets for every
+  project (`presets/lab_library.json`). Projects copy the entries they use, so
+  editing the library never changes a project. Unsaved changes are never
+  dropped silently: switching entry, leaving Preferences or quitting asks
+  first.
 - **Lab book data model** (no user interface yet). A project can now hold a
   lab book: antibodies and method presets, what each blot or NIR channel was
   probed and imaged with, one loading plan per gel, and dated notes. Notes are
@@ -30,6 +50,11 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   tamper-proof. Without a lab book the section is `{"present": false}` and
   the HTML report is unchanged apart from the schema name, which also appears
   on the Blot transparency cover page.
+- Renumbering duplicate NIR channel numbers (offered when such a project is
+  opened) now also moves the channels' lab-book records to the new numbers,
+  recorded as one more log entry. A record on a shared number follows the
+  first of those channels, the one earlier versions show; a record whose
+  channel no longer exists never becomes attached to another channel.
 
 ---
 

@@ -578,6 +578,14 @@ class LabBook(_Model):
     attachments: list[AttachmentRef] = Field(default_factory=list)
 
 
+class LabLibrary(_Model):
+    """The application-level library (presets/lab_library.json): entries
+    are copied into a project's lab book, never referenced from it."""
+    schema_version: int = LAB_BOOK_SCHEMA
+    antibodies: list[AntibodyRecord] = Field(default_factory=list)
+    methods: list[MethodPreset] = Field(default_factory=list)
+
+
 class Project(_Model):
     project: ProjectMeta
     assets: Dict[str, AssetEntry] = {}

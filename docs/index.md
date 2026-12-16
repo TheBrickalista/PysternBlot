@@ -19,6 +19,7 @@ guide/home
 guide/library
 guide/original-image
 guide/legend
+guide/lab-book
 guide/figure
 guide/preferences
 guide/about

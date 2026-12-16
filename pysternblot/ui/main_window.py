@@ -50,6 +50,7 @@ from .project_io_mixin import _ProjectIOMixin
 from .marker_set_mixin import _MarkerSetMixin
 from .overlay_ladder_mixin import _OverlayLadderMixin
 from .export_mixin import _ExportMixin
+from .lab_book_mixin import _LabBookMixin
 from .update_worker import UpdateCheckWorker
 from ..update_check import (
     OUTCOME_UPDATE_AVAILABLE, OUTCOME_UP_TO_DATE, describe_failure,
@@ -108,7 +109,8 @@ def levels_clipping_readout(clipping: dict | None) -> tuple[str, str, bool]:
     return text, "\n".join(lines), levels_clipping_warns(clipping)
 
 
-class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, QMainWindow):
+class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
+                 _LabBookMixin, QMainWindow):
     def __init__(self, workspace: Workspace):
         super().__init__()
         self.workspace = workspace
@@ -374,7 +376,12 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         history_hint.setStyleSheet("color: #6b7280; font-size: 10px;")
         history_fl.addWidget(history_hint)
 
-        lib_l.addWidget(history_frame)
+        # Saved dropdown entries | Lab book library, side by side.
+        _lab_book_tab, lab_library_editor = self._build_lab_book()
+        history_row = QHBoxLayout()
+        history_row.addWidget(history_frame, 1)
+        history_row.addWidget(lab_library_editor, 1)
+        lib_l.addLayout(history_row)
 
         # --- Software updates ---
         update_frame = QFrame()
@@ -1046,6 +1053,10 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.legend_tab.font_size_edited.connect(self._on_legend_font_size_edited)
         self.tabs.addTab(self.legend_tab, "Legend")
 
+        # Lab book tab (ui/lab_book_tab.py, host: ui/lab_book_mixin.py)
+        self.tabs.addTab(self.lab_book_tab, "Lab book")
+
+        self._preferences_tab = lib
         self.tabs.addTab(lib, "Preferences")
 
         # About tab
@@ -1053,6 +1064,9 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.tabs.addTab(self._about_tab, "About")
 
         self._toolbar()
+
+        self._lab_book_prev_tab = self.tabs.currentIndex()
+        self.tabs.currentChanged.connect(self._on_tab_changed_for_lab_book)
 
         self.refresh_library()
 
@@ -3696,6 +3710,11 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self._gesture_committer.request_redraw(lambda: self._refresh_final_only(fit=True))
 
     def closeEvent(self, event):
+        # Unsaved Preferences library edits: Save / Discard / Cancel.
+        editor = getattr(self, "lab_library_editor", None)
+        if editor is not None and not editor.confirm_leave():
+            event.ignore()
+            return
         # Quitting right after a change: commit the pending gesture first.
         self._flush_gesture()
         if self._live_link is not None:
@@ -3813,6 +3832,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
                 self._get_legend_suggestions,
                 self._add_legend_suggestion
             )
+            self._bind_lab_book()
             # Must stay regenerate="all": crop previews are cached at
             # assets/<sha256>/preview_crop_<blot.id>[_ch<n>].tif, a key with no project
             # id, so two projects using the same image with the same blot id share one

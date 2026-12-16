@@ -307,7 +307,8 @@ a larger invisible hit zone, and cursor changes per zone. Its callbacks receive
 so there is no Qt multiple-inheritance):
 
 ```
-MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, QMainWindow)
+MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
+           _LabBookMixin, QMainWindow)
 ```
 
 - **`main_window.py`** — builds tabs and widgets; owns the refresh pipeline,
@@ -326,6 +327,23 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin, 
   `legend_rows_resized`, `legend_row_changed`). `MainWindow._on_legend_changed`
   logs them, then saves. A row's font spin goes through the gesture committer
   (`legend_row_font_size_changed`).
+- **`lab_book_tab.py`** — the Lab book tab (pages *Blots & channels* and
+  *Antibodies & methods*), bound like the legend tab
+  (`LabBookTab.bind(project, host)`). Every change is a `labbook.py` call
+  (which logs it) made after `host.lab_book_may_edit()` and followed by
+  `host.lab_book_committed()` (the save). A refused or unsaved edit keeps its
+  text, marked amber, until the tab is shown again. Forms are in
+  `lab_book_forms.py` (one commit per edit, never per keystroke).
+- **`lab_book_mixin.py`** — the tab's host in `MainWindow`: read-only refusal,
+  save, the offer to set a blot's antibody name (logged
+  `antibody_name_changed`), and the guard that asks before unsaved library
+  edits are lost (leaving Preferences, closing the window).
+- **`lab_library_editor.py`** — Preferences → Lab book library
+  (`presets/lab_library.json`, `Workspace.read_lab_library` /
+  `save_lab_library`). Edits stay in the form until Save; switching entry,
+  New, Duplicate, Delete, leaving Preferences or closing asks Save / Discard /
+  Cancel. Every write re-reads the file and changes one entry. A file that does
+  not load is reported and never overwritten.
 
 ## Integrity reporting (`integrity.py`)
 
@@ -512,6 +530,35 @@ written).
   hashes*).
 - **Report:** `lab_book_report()` copies named fields only, so a newer app's
   unknown fields, note text and salts never reach a report.
+- **Methods records:** `copy_from_library()` copies one library entry under a
+  new project id with `origin` (`library_entry_id`, `copied_utc`,
+  `library_sha256` = `library_entry_sha256()`), logged
+  `lab_book_record_added`; `change_record()` logs one
+  `lab_book_record_changed` per changed field (whole record before and after,
+  the field in `note`); `record_drift()` is `"changed"` only when the library
+  entry changed since the copy and now differs, `"gone"` when it was deleted;
+  `update_from_library()` applies it (logged); `remove_record()` raises
+  `RecordInUseError` while a probe record or gel uses the record, else logs
+  `lab_book_record_removed` with the old value.
+- **Probe records:** `set_probe_field()` (one `probe_record_changed` per
+  changed field, the record created on first use). When duplicate NIR channel
+  numbers are renumbered (`_handle_duplicate_nir_channels`),
+  `remap_channel_links()` moves the blot's probe records and gel links to
+  their channels' new indices in the same gesture, logged once as
+  `lab_book_links_remapped` (every move in its note). A duplicated index
+  follows the first channel that had it (`Blot.resolve_channel`). A record on
+  an index no channel had stays missing: if the renumbering gave its index to
+  a channel, it moves above the new indices instead. Notes keep their links
+  (append-only).
+- **Duplicate keys:** two probe records (or gel links) for one (blot,
+  channel), e.g. from a hand-edited `project.json`, are reported in
+  `problems()` (the report's `lab_book.problems`) and never resolved by
+  picking one: `find_probe()` and `set_probe_field()` raise
+  `DuplicateKeyError`; the tab shows the row as *conflict: N records*, refuses
+  edits naming the records (`probe_summary()`), and offers
+  `remove_probe()` (logged `probe_record_removed` with the old record).
+- **Library:** `presets/lab_library.json` (`models.LabLibrary`), created empty
+  by `Workspace.ensure()`; projects copy from it and never reference it.
 
 ## NIR multichannel fluorescence
 

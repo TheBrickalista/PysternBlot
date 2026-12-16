@@ -1,0 +1,123 @@
+# Pystern Blot
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, version 3 of the License.
+
+"""MainWindow's side of the Lab book tab (ui/lab_book_tab.py): the host it
+calls before and after each change, and the Preferences library editor's
+guard against losing unsaved edits."""
+
+from __future__ import annotations
+
+from PySide6.QtWidgets import QMessageBox
+
+from .lab_book_tab import LabBookTab
+from .lab_library_editor import LabLibraryEditor
+
+
+class _LabBookMixin:
+    # ------------------------------------------------------------------
+    # Building and binding
+    # ------------------------------------------------------------------
+    def _build_lab_book(self) -> tuple[LabBookTab, LabLibraryEditor]:
+        self.lab_book_tab = LabBookTab()
+        self.lab_library_editor = LabLibraryEditor(self.workspace)
+        # Library changes (either side) refresh the tab's library badges.
+        self.lab_library_editor.library_changed.connect(self._refresh_lab_book_if_bound)
+        self.lab_book_tab.library_saved.connect(self._on_library_saved_from_tab)
+        return self.lab_book_tab, self.lab_library_editor
+
+    def _bind_lab_book(self) -> None:
+        tab = getattr(self, "lab_book_tab", None)
+        if tab is not None:
+            tab.bind(self.current_project, self)
+            tab.set_read_only(self._is_read_only())
+
+    def _refresh_lab_book_if_bound(self) -> None:
+        tab = getattr(self, "lab_book_tab", None)
+        if tab is not None and self.current_project is not None:
+            tab.reload()
+
+    def _on_library_saved_from_tab(self) -> None:
+        editor = getattr(self, "lab_library_editor", None)
+        # Only a clean editor follows the file at once; one with edits keeps
+        # them (its Save re-reads the file and changes only its own entry).
+        if editor is not None and not editor.has_unsaved_changes():
+            editor.reload()
+
+    def _on_tab_changed_for_lab_book(self, index: int) -> None:
+        """Leaving Preferences with unsaved library edits asks first (Cancel
+        goes back); showing the Lab book tab reloads it from the project."""
+        previous = getattr(self, "_lab_book_prev_tab", None)
+        self._lab_book_prev_tab = index
+        prefs = getattr(self, "_preferences_tab", None)
+        editor = getattr(self, "lab_library_editor", None)
+        leaving_prefs = (prefs is not None and editor is not None and previous is not None
+                         and self.tabs.widget(previous) is prefs
+                         and self.tabs.widget(index) is not prefs)
+        if leaving_prefs and not editor.confirm_leave():
+            self._lab_book_prev_tab = previous
+            self.tabs.blockSignals(True)
+            self.tabs.setCurrentIndex(previous)
+            self.tabs.blockSignals(False)
+            return
+        if self.tabs.widget(index) is getattr(self, "lab_book_tab", None):
+            self._refresh_lab_book_if_bound()
+
+    # ------------------------------------------------------------------
+    # Host interface of LabBookTab
+    # ------------------------------------------------------------------
+    def lab_book_may_edit(self) -> bool:
+        if self.current_project is None:
+            return False
+        return not self._refuse_if_read_only("edit its lab book")
+
+    def lab_book_committed(self) -> bool:
+        """Save after a lab-book change. False when nothing was written:
+        read-only, or the edit lock was lost (the window is then read-only)."""
+        self._save_project()
+        return not self._is_read_only()
+
+    def lab_book_add_antibody_suggestion(self, name: str) -> None:
+        self._add_antibody_name_suggestion(name)
+
+    def lab_book_offer_antibody_name(self, blot_id: str, channel_index, name: str) -> None:
+        """Offer (never impose) the antibody's name as the blot's or
+        channel's antibody name, when it has none. Accepting logs the usual
+        antibody_name_changed."""
+        project = self.current_project
+        blot = next((b for b in project.panel.blots if b.id == blot_id), None)
+        if blot is None:
+            return
+        target = blot if channel_index is None else next(
+            (c for c in blot.channels if c.channel_index == channel_index), None)
+        if target is None or (target.antibody_name or "").strip():
+            return
+        where = "this blot" if channel_index is None else f"channel {channel_index}"
+        if QMessageBox.question(
+                self, "Antibody name",
+                f"{where.capitalize()} has no antibody name. Use “{name}”?",
+        ) != QMessageBox.Yes:
+            return
+        if channel_index is None:
+            asset, note = blot.asset_sha256, None
+        else:
+            asset, note = target.asset_sha256, f"NIR channel {channel_index} (Ch{channel_index + 1})."
+        target.antibody_name = name
+        self.log_operation(
+            "antibody_name_changed",
+            target_type="blot",
+            target_id=blot.id,
+            asset_sha256=asset,
+            note=note,
+            field="antibody_name",
+            old_value="",
+            new_value=name,
+        )
+        self._save_project()
+        active = self._get_active_blot() if hasattr(self, "_get_active_blot") else None
+        if active is not None and active.id == blot.id and \
+                self._get_active_channel_or_blot() is target:
+            self.antibody_name_combo.setEditText(name)

@@ -441,12 +441,152 @@ class OperationLogEntry(_Model):
     prev_hash: Optional[str] = None
     entry_hash: Optional[str] = None
 
+# ---------------------------------------------------------------------------
+# Lab book (1.6.0): what the figure needs to be reproducible. Kept outside
+# `panel`, so live_link.render_key (panel, assets, marker_sets) is not
+# changed by it. No format bump: an older PysternBlot keeps it as an unknown
+# field (extra="allow"). Types only here: shape rules (lane counts, ranges,
+# references) are checked and reported by labbook.py, so a lab book that
+# breaks them never stops a project from opening.
+# ---------------------------------------------------------------------------
+
+LAB_BOOK_SCHEMA = 1
+
+
+class LibraryOrigin(_Model):
+    """Where a project copy of a library entry came from. Informational:
+    the copy is the record."""
+    library_entry_id: str
+    copied_utc: str
+    library_sha256: str
+
+
+class AntibodyRecord(_Model):
+    id: str
+    kind: Literal["primary", "secondary"] = "primary"
+    name: str = ""
+    target: str = ""
+    host: str = ""
+    clonality: Literal["monoclonal", "polyclonal", "recombinant"] | None = None
+    clone: str = ""
+    conjugate: str = ""
+    supplier: str = ""
+    catalog_number: str = ""
+    lot: str = ""
+    rrid: str | None = None
+    origin: LibraryOrigin | None = None
+
+
+class MethodPreset(_Model):
+    id: str
+    kind: Literal["blocking", "transfer", "imaging", "gel", "other"] = "other"
+    name: str = ""
+    text: str = ""
+    origin: LibraryOrigin | None = None
+
+
+class ProbeRecord(_Model):
+    """What one ECL blot (channel_index None) or NIR channel was probed and
+    imaged with: Methods data."""
+    blot_id: str
+    channel_index: int | None = None
+    primary_antibody_id: str | None = None
+    primary_dilution: str = ""
+    primary_incubation: str = ""
+    secondary_antibody_id: str | None = None
+    secondary_dilution: str = ""
+    amount_loaded: str = ""          # used only when no gel plan is linked
+    blocking_id: str | None = None
+    transfer_id: str | None = None
+    imaging_id: str | None = None
+    imaging_note: str = ""
+
+
+class GelLane(_Model):
+    sample: str = ""
+    values: list[str] = Field(default_factory=list)   # aligned with GelPlan.categories
+    volume_ul: float | None = None
+    protein_ug: float | None = None
+    ladder: bool = False
+    marker_set_id: str | None = None
+    note: str = ""
+
+
+class GelPlan(_Model):
+    """One loading plan per gel; blots and NIR channels point to it."""
+    id: str
+    name: str = ""
+    gel_preset_id: str | None = None
+    categories: list[str] = Field(default_factory=list)
+    lanes: list[GelLane] = Field(default_factory=list)
+
+
+class GelLink(_Model):
+    """A blot (channel_index None) or NIR channel comes from gel_id, and its
+    figure crop shows gel lanes first_lane..last_lane (1-based, inclusive)."""
+    blot_id: str
+    channel_index: int | None = None
+    gel_id: str
+    first_lane: int
+    last_lane: int
+
+
+class EntryLink(_Model):
+    kind: Literal["blot", "channel", "gel"]
+    blot_id: str | None = None
+    channel_index: int | None = None
+    gel_id: str | None = None
+
+
+class NotebookEntry(_Model):
+    """One version of a note, never changed once written (labbook.add_entry,
+    labbook.revise_entry). Its hash (labbook.entry_sha256) covers every
+    field, salt included; the salt is stored here only, never logged or
+    reported, so a short text cannot be recovered from its published hash."""
+    entry_id: str
+    version: int
+    created_utc: str                 # the computer's clock: not a trusted timestamp
+    experiment_date: str | None = None
+    text: str = ""
+    # Name or initials as typed in Preferences. Plain text, NOT authenticated.
+    author: str | None = None
+    links: list[EntryLink] = Field(default_factory=list)
+    supersedes_sha256: str | None = None
+    withdrawn: bool = False
+    salt: str                        # 16 random bytes, hex; new per version
+
+
+class AttachmentRef(_Model):
+    """Reserved for the attachments PR: nothing writes one yet."""
+    sha256: str
+    name: str
+    media_type: str
+    kind: Literal["photo", "ponceau", "protocol", "other"] = "other"
+    added_utc: str
+    links: list[EntryLink] = Field(default_factory=list)
+
+
+class LabBook(_Model):
+    # Not "schema": that would shadow BaseModel.schema().
+    schema_version: int = LAB_BOOK_SCHEMA
+    antibodies: list[AntibodyRecord] = Field(default_factory=list)
+    methods: list[MethodPreset] = Field(default_factory=list)
+    probes: list[ProbeRecord] = Field(default_factory=list)
+    gels: list[GelPlan] = Field(default_factory=list)
+    gel_links: list[GelLink] = Field(default_factory=list)
+    entries: list[NotebookEntry] = Field(default_factory=list)   # append-only
+    attachments: list[AttachmentRef] = Field(default_factory=list)
+
+
 class Project(_Model):
     project: ProjectMeta
     assets: Dict[str, AssetEntry] = {}
     marker_sets: List[MarkerSet] = Field(default_factory=list)
     panel: Panel
     operation_log: List[OperationLogEntry] = Field(default_factory=list)
+    # None: no lab book (every project before 1.6.0). project_json_text
+    # leaves the key out then, so such a project is written as before.
+    lab_book: LabBook | None = None
     # Not a field (never saved): a panel.canvas that loading repaired
     # (migrations.CanvasRepair), until it is logged (converted) or replaced
     # (unrecognised, kept on disk as it was).

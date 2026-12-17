@@ -77,3 +77,14 @@ editing the library never changes a project. The library is stored in
 `presets/lab_library.json` in your workspace. If that file cannot be read, the
 library shows why and is not edited (or overwritten) until the file is fixed
 or removed.
+
+## Note author
+
+Under the library, **Note author** is the name or initials stored with each
+note you write in the [Lab book tab](lab-book.md). It is saved as soon as you
+leave the field, for your user account on this computer only (not in the
+workspace or a project). Leave it blank to write notes without an author.
+
+It is plain text, not verified: it records who says they wrote the note, not
+who did. Changing it never changes notes already written; a correction or
+withdrawal stores the author set at that time.

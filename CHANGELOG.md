@@ -24,6 +24,18 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   for the same blot or channel (from an edited `project.json`) are listed in
   the integrity report and shown as a conflict: the row cannot be edited
   until you remove one of them; nothing is resolved automatically.
+- **Lab book → Notes**: dated notes linked to a blot, NIR channel or gel.
+  Notes are append-only: **Correct…** adds a new version ("v2, corrects v1"),
+  **Withdraw…** adds one with no text, and **History** shows every version.
+  The experiment date starts empty (a **Today** button fills it). Each version
+  stores the author set in Preferences, plain text and not verified. A line
+  under the list checks the notes against the log ("Notes verified: 7
+  versions, chain ok"). Text is shown as typed, never rendered, and never
+  appears in the log or the integrity report. A note, correction or
+  withdrawal that could not be saved (another window took over the project)
+  is not shown as recorded; its text stays in the composer.
+- **Preferences → Note author**: name or initials stored with each note you
+  write, for your user account on this computer only.
 - **Preferences → Lab book library**: antibodies and method presets for every
   project (`presets/lab_library.json`). Projects copy the entries they use, so
   editing the library never changes a project. Unsaved changes are never

@@ -1,8 +1,8 @@
 # Lab book tab
 
 The **Lab book** tab, after **Legend**, holds what the figure needs to be
-reproducible: what each blot or NIR channel was probed and imaged with, and
-the antibodies and methods behind it. It is the digital version of writing on
+reproducible: what each blot or NIR channel was probed and imaged with, the
+antibodies and methods behind it, and dated notes. It is the digital version of writing on
 the film. It is not a full electronic lab notebook, and it never changes the
 figure.
 
@@ -64,15 +64,61 @@ The **RRID** field is checked as you type: an antibody RRID looks like
 leave the field). Text that does not look like an RRID is kept as you typed it
 and outlined in red. The format is checked; nothing is looked up online.
 
+## Notes
+
+Notes are what you would write on the film or in your notebook: "membrane
+stripped and reprobed", "exposure 2 min, lane 4 overloaded". The list shows
+the newest note first, with its experiment date, its author(s) and what it is
+linked to.
+
+To write a note:
+
+1. Enter the **Experiment date** (`YYYY-MM-DD`), or click **Today**. It
+   starts empty on purpose: notes are often written days after the
+   experiment, and the date is part of what is recorded.
+2. Choose a **Link** (a blot, a NIR channel, or a gel) if the note is about
+   one.
+3. Type the text and click **Add note**.
+
+The line under the text shows the author that will be stored with the note,
+taken from **Preferences → Lab book library → Note author** (see
+[Preferences](preferences.md)). It is plain text that anyone can type: it
+records who says they wrote the note, not who did.
+
+A note is never changed once written:
+
+- **Correct…** puts the note back in the composer. **Save correction** adds a
+  new version; the list then shows **v2, corrects v1** and the date of the
+  correction. The author of each version is the one set when it was written,
+  so a correction by a colleague keeps both names.
+- **Withdraw…** adds a version with no text. The note stays in the list,
+  struck through.
+- **History** shows every version, oldest first, read-only, each with its
+  date, author and the start of its SHA-256 fingerprint.
+
+Text is shown exactly as typed (Markdown or HTML is not rendered, and nothing
+in a note can load an image or open a link).
+
+The line under the list checks the notes against the project's operation log,
+for example **Notes verified: 7 versions, chain ok**. If a note was changed
+outside PysternBlot, for example by editing `project.json`, it says which one;
+nothing is repaired. Dates come from this computer's clock, so the record is
+tamper-evident, not tamper-proof. The integrity report lists each version's
+date, author and fingerprint, never the text.
+
 ## Read-only
 
 When the project is open read-only (for example while another PysternBlot
-edits it), the fields cannot be changed. If an edit could not be saved, for
+edits it), the fields cannot be changed and no note can be added, corrected
+or withdrawn; **History** still works. If an edit could not be saved, for
 example because another window took over the project while you were typing,
-the field keeps your text with an amber outline (**Not saved: the project is
-read-only**) so you can copy it; it shows the project's value again the next
-time you open the tab. **Save to library** still works: it changes only your
-library.
+the change is not kept: the tab shows only what is saved in the project. The
+field keeps your text with an amber outline (**Not saved: the project is
+read-only**) so you can copy it; it shows the saved value again the next time
+you open the tab. A note, correction or withdrawal that could not be saved is
+not added to the list; the text stays in the composer, outlined the same way,
+until you clear it. **Save to library** still works: it
+changes only your library.
 
 ## The library
 

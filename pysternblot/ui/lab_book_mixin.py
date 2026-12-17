@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QMessageBox
 
+from ..migrations import ProjectFormatTooNewError
+from ..storage import ProjectReadOnlyError
 from .lab_book_tab import LabBookTab
 from .lab_library_editor import LabLibraryEditor
 
@@ -27,6 +29,8 @@ class _LabBookMixin:
         # Library changes (either side) refresh the tab's library badges.
         self.lab_library_editor.library_changed.connect(self._refresh_lab_book_if_bound)
         self.lab_book_tab.library_saved.connect(self._on_library_saved_from_tab)
+        # The composer's "Author: …" line follows Preferences at once.
+        self.lab_library_editor.author_changed.connect(self.lab_book_tab.notes_page.refresh_author)
         return self.lab_book_tab, self.lab_library_editor
 
     def _bind_lab_book(self) -> None:
@@ -75,10 +79,21 @@ class _LabBookMixin:
         return not self._refuse_if_read_only("edit its lab book")
 
     def lab_book_committed(self) -> bool:
-        """Save after a lab-book change. False when nothing was written:
-        read-only, or the edit lock was lost (the window is then read-only)."""
-        self._save_project()
-        return not self._is_read_only()
+        """Save after a lab-book change, as _save_project does (pending
+        gesture first, same refusals and messages). True only if project.json
+        was written: False in read-only mode, once the edit lock was lost
+        (the window is then read-only), or when the save was refused. The tab
+        then rolls the change back in memory."""
+        self._flush_gesture()
+        project = self.current_project
+        if project is None or not self._may_write(project):
+            return False
+        try:
+            self.workspace.save_project(project)
+        except (ProjectReadOnlyError, ProjectFormatTooNewError) as e:
+            QMessageBox.warning(self, "Project not saved", str(e))
+            return False
+        return True
 
     def lab_book_add_antibody_suggestion(self, name: str) -> None:
         self._add_antibody_name_suggestion(name)

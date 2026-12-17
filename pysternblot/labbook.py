@@ -42,6 +42,7 @@ import re
 import secrets
 import uuid
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel
@@ -141,6 +142,29 @@ def ensure_lab_book(project: Project, timestamp_utc: str) -> LabBook:
             new_value={"schema_version": LAB_BOOK_SCHEMA},
         ))
     return project.lab_book
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """The lab book and the log length before a change (snapshot())."""
+    lab_book: LabBook | None
+    log_length: int
+
+
+def snapshot(project: Project) -> Snapshot:
+    """Taken before a lab-book change, so roll_back() can undo it if the
+    save that follows fails (the edit lock was lost): the screen then shows
+    what is on disk, never a change as recorded when it is not."""
+    lab_book = project.lab_book.model_copy(deep=True) if project.lab_book is not None else None
+    return Snapshot(lab_book=lab_book, log_length=len(project.operation_log))
+
+
+def roll_back(project: Project, snap: Snapshot) -> None:
+    """Undo, in memory only, a change that was never saved: the lab book as
+    it was and the log entries appended since, which were never written
+    either. Nothing on disk changes."""
+    project.lab_book = snap.lab_book
+    del project.operation_log[snap.log_length:]
 
 
 def _new_entry_id(lab_book: LabBook) -> str:

@@ -2,7 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 """
-Suite-wide guard: an unexpected modal dialog fails the test at once instead
+Suite-wide guards.
+
+QSettings: every test reads and writes a throwaway ini file of its own
+(_isolated_settings), never the user's real settings, as the per-file
+fixtures of test_update_ui.py and test_export_dialog.py do. Those fixtures
+still apply on top of it.
+
+Dialogs: an unexpected modal dialog fails the test at once instead
 of blocking forever (offscreen, nobody can click it).
 
 Modelled on Pycrograph's tests/conftest.py, and wider: besides the static
@@ -44,3 +51,22 @@ def _no_modal_dialogs(monkeypatch):
                              f"{self.windowTitle()!r}")
     monkeypatch.setattr(QDialog, "exec", _fail_exec)
     monkeypatch.setattr(QMessageBox, "exec", _fail_exec)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_settings(tmp_path_factory):
+    """QSettings in a throwaway ini file, cleared before and after each test."""
+    try:
+        from PySide6.QtCore import QCoreApplication, QSettings
+    except ImportError:                                   # pragma: no cover
+        yield
+        return
+    QSettings.setDefaultFormat(QSettings.IniFormat)
+    QCoreApplication.setOrganizationName("IRCAN")
+    QCoreApplication.setApplicationName("PysternBlot")
+    folder = tmp_path_factory.mktemp("settings")
+    for scope in (QSettings.UserScope, QSettings.SystemScope):
+        QSettings.setPath(QSettings.IniFormat, scope, str(folder / scope.name))
+    QSettings().clear()
+    yield
+    QSettings().clear()

@@ -327,13 +327,30 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
   `legend_rows_resized`, `legend_row_changed`). `MainWindow._on_legend_changed`
   logs them, then saves. A row's font spin goes through the gesture committer
   (`legend_row_font_size_changed`).
-- **`lab_book_tab.py`** — the Lab book tab (pages *Blots & channels* and
-  *Antibodies & methods*), bound like the legend tab
+- **`lab_book_tab.py`** — the Lab book tab (pages *Blots & channels*,
+  *Antibodies & methods* and *Notes*), bound like the legend tab
   (`LabBookTab.bind(project, host)`). Every change is a `labbook.py` call
   (which logs it) made after `host.lab_book_may_edit()` and followed by
-  `host.lab_book_committed()` (the save). A refused or unsaved edit keeps its
-  text, marked amber, until the tab is shown again. Forms are in
+  `host.lab_book_committed()`, which is True only if project.json was
+  written. If not (the edit lock was lost, or the save was refused), the
+  change is undone in memory (`labbook.snapshot()` before, `roll_back()`
+  after: the lab book and the unsaved log entries), so no page shows as
+  recorded what is not on disk. Unlike other edits after a lost lock, which
+  stay on screen unsaved, a lab-book record must never look recorded. A
+  refused or unsaved edit keeps its text, marked amber, until the tab is
+  shown again. Forms are in
   `lab_book_forms.py` (one commit per edit, never per keystroke).
+- **`lab_book_notes.py`** — the Notes page. It only appends:
+  `labbook.add_entry`, `revise_entry` (Correct…, through the composer) and
+  `withdraw_entry`; nothing edits a stored version. Text is shown as plain
+  text (no rendering, no resources). The experiment date starts empty. The
+  verification line is built from `labbook.verify_entries`. A refused or
+  unsaved note, correction or withdrawal is rolled back (as above); the
+  composer keeps its draft, marked amber; the draft survives
+  reloads and is cleared when saved or when another project is bound.
+- **`lab_book_prefs.py`** — the note author (`lab_book/author` in QSettings,
+  per machine user; blank removes it, notes get `author: null`), edited in the
+  Lab book library frame and saved at once.
 - **`lab_book_mixin.py`** — the tab's host in `MainWindow`: read-only refusal,
   save, the offer to set a blot's antibody name (logged
   `antibody_name_changed`), and the guard that asks before unsaved library

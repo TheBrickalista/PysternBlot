@@ -44,6 +44,15 @@ _RRID_HINT = {
 }
 
 
+def blot_label(blot) -> str:
+    return blot.display_name or blot.protein_label.text or blot.id
+
+
+def channel_label(blot, ch) -> str:
+    name = ch.channel_label or (f"{ch.wavelength_nm} nm" if ch.wavelength_nm else "")
+    return f"{blot_label(blot)} · ch{ch.channel_index}" + (f" ({name})" if name else "")
+
+
 class CommitPlainText(QPlainTextEdit):
     """A multi-line field that commits on focus out."""
     committed = Signal()

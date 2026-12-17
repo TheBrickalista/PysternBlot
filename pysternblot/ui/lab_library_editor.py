@@ -17,7 +17,11 @@ the window ask Save / Discard / Cancel first (confirm_leave).
 Every write re-reads the file and changes only the entry concerned, so a
 "Save to library" from the Lab book tab in the meantime is kept. A library
 file that does not load is shown as an error and is not edited (or
-overwritten) here."""
+overwritten) here.
+
+The frame also holds the note author (ui/lab_book_prefs.py, QSettings per
+machine user), saved as soon as it is edited and outside the Save /
+Discard / Cancel tracking: it is not library data."""
 
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPushButton,
     QStackedWidget,
@@ -38,6 +43,7 @@ from PySide6.QtWidgets import (
 
 from ..labbook import ANTIBODY, METHOD, parse_rrid
 from ..models import AntibodyRecord, MethodPreset
+from . import lab_book_prefs
 from .lab_book_forms import RecordForm
 
 _KIND_LABELS = ((ANTIBODY, "Antibodies"), (METHOD, "Method presets"))
@@ -47,6 +53,7 @@ _MODELS = {ANTIBODY: (AntibodyRecord, "ab_", "antibodies"),
 
 class LabLibraryEditor(QFrame):
     library_changed = Signal()
+    author_changed = Signal()
 
     def __init__(self, workspace, parent=None):
         super().__init__(parent)
@@ -99,6 +106,20 @@ class LabLibraryEditor(QFrame):
         for form in self.forms.values():
             self.stack.addWidget(form)
         layout.addWidget(self.stack)
+
+        author_row = QHBoxLayout()
+        author_row.addWidget(QLabel("Note author"))
+        self.author_edit = QLineEdit(lab_book_prefs.note_author() or "")
+        self.author_edit.setPlaceholderText("Name or initials")
+        self.author_edit.setMaximumWidth(220)
+        author_row.addWidget(self.author_edit)
+        author_row.addStretch(1)
+        layout.addLayout(author_row)
+        self.author_help = QLabel(lab_book_prefs.AUTHOR_HELP)
+        self.author_help.setWordWrap(True)
+        self.author_help.setStyleSheet("color: #6b7280; font-size: 10px;")
+        layout.addWidget(self.author_help)
+        self.author_edit.editingFinished.connect(self._on_author_edited)
 
         self._kind = ANTIBODY
         self._entry_id: str | None = None
@@ -177,6 +198,16 @@ class LabLibraryEditor(QFrame):
             QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save,
         )
         return {QMessageBox.Save: "save", QMessageBox.Discard: "discard"}.get(answer, "cancel")
+
+    def _on_author_edited(self) -> None:
+        """Saved at once (per machine user); blank means not set."""
+        text = self.author_edit.text().strip()
+        if text == (lab_book_prefs.note_author() or ""):
+            self.author_edit.setText(text)
+            return
+        lab_book_prefs.set_note_author(text)
+        self.author_edit.setText(text)
+        self.author_changed.emit()
 
     # ------------------------------------------------------------------
     def _on_kind_picked(self, _i: int) -> None:

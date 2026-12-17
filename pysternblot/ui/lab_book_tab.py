@@ -8,17 +8,20 @@
 """The Lab book tab: what the figure needs to be reproducible.
 
 Pages in this version: "Blots & channels" (a probe record per ECL blot and
-per NIR channel) and "Antibodies & methods" (the project's copies of
-library entries). Gels and notes come later.
+per NIR channel), "Antibodies & methods" (the project's copies of library
+entries) and "Notes" (append-only dated notes, ui/lab_book_notes.py). Gels
+come later.
 
 Every change goes through a labbook.py function, which logs it; the tab
 calls one only after host.lab_book_may_edit() (read-only refusal) and saves
-through host.lab_book_committed() after. A refused or unsaved edit keeps its
-text, marked amber, until the tab is shown again (it then reloads from the
-project).
+through host.lab_book_committed() after, which is True only if project.json
+was written. If it was not (the edit lock was lost), the change is rolled
+back in memory (labbook.roll_back), so the tab never shows as recorded what
+is not on disk; a refused or unsaved edit keeps its text, marked amber,
+until the tab is shown again (it then shows the project as saved).
 
 The host (MainWindow, ui/lab_book_mixin.py) provides: workspace,
-lab_book_may_edit(), lab_book_committed() -> bool (saved),
+lab_book_may_edit(), lab_book_committed() -> bool (written to disk),
 lab_book_offer_antibody_name(blot_id, channel_index, name) and
 lab_book_add_antibody_suggestion(name)."""
 
@@ -51,24 +54,23 @@ from PySide6.QtWidgets import (
 
 from .. import labbook
 from ..labbook import ANTIBODY, METHOD
-from .lab_book_forms import PROBE_PICKERS, ProbeForm, RecordForm
+from .lab_book_forms import (
+    PROBE_PICKERS,
+    ProbeForm,
+    RecordForm,
+    blot_label,
+    channel_label,
+)
+from .lab_book_notes import NotesPage
 
 PAGE_PROBES = "Blots & channels"
 PAGE_RECORDS = "Antibodies & methods"
+PAGE_NOTES = "Notes"
 DRIFT_TEXT = {"changed": "library entry changed", "gone": "not in library"}
 
 
 def _now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
-
-
-def blot_label(blot) -> str:
-    return blot.display_name or blot.protein_label.text or blot.id
-
-
-def channel_label(blot, ch) -> str:
-    name = ch.channel_label or (f"{ch.wavelength_nm} nm" if ch.wavelength_nm else "")
-    return f"{blot_label(blot)} · ch{ch.channel_index}" + (f" ({name})" if name else "")
 
 
 def probe_rows(project) -> list[dict[str, Any]]:
@@ -180,6 +182,8 @@ class LabBookTab(QWidget):
         root.addWidget(self.pages)
         self.pages.addTab(self._build_probe_page(), PAGE_PROBES)
         self.pages.addTab(self._build_record_page(), PAGE_RECORDS)
+        self.notes_page = NotesPage()
+        self.pages.addTab(self.notes_page, PAGE_NOTES)
         self.empty_label = QLabel("Open a project to see its lab book.")
         root.addWidget(self.empty_label)
         self._show_project_state()
@@ -284,6 +288,7 @@ class LabBookTab(QWidget):
         self._host = host
         self._selected_probe = None
         self._selected_record = None
+        self.notes_page.bind(project, host)
         self.reload()
 
     def _show_project_state(self) -> None:
@@ -298,10 +303,12 @@ class LabBookTab(QWidget):
             return
         self._reload_probe_list()
         self._reload_records()
+        self.notes_page.reload()
         self._apply_read_only()
 
     def set_read_only(self, read_only: bool) -> None:
         self._read_only = read_only
+        self.notes_page.set_read_only(read_only)
         self._apply_read_only()
 
     def _apply_read_only(self) -> None:
@@ -325,8 +332,17 @@ class LabBookTab(QWidget):
         return self._project is not None and self._host is not None and \
             bool(self._host.lab_book_may_edit())
 
-    def _commit(self) -> bool:
-        return bool(self._host.lab_book_committed())
+    def _snapshot(self):
+        """Before a change: what to roll back to if its save fails."""
+        return labbook.snapshot(self._project)
+
+    def _commit(self, snap) -> bool:
+        """Save the change made since snap; if it was not written, undo it
+        in memory (the screen then matches the disk). True if saved."""
+        if self._host.lab_book_committed():
+            return True
+        labbook.roll_back(self._project, snap)
+        return False
 
     # ------------------------------------------------------------------
     # Blots & channels
@@ -417,12 +433,13 @@ class LabBookTab(QWidget):
         if not self._may_edit():
             self.probe_form.mark_unsaved(field)
             return
+        snap = self._snapshot()
         changed = labbook.set_probe_field(self._project, blot_id, channel_index, field, value,
                                           timestamp_utc=_now())
         if not changed:
             self.probe_form.accept(field)
             return
-        if not self._commit():
+        if not self._commit(snap):
             self.probe_form.mark_unsaved(field)
             return
         self.probe_form.accept(field)
@@ -442,9 +459,10 @@ class LabBookTab(QWidget):
         position = self.pick_record_to_remove(row["label"], choices)
         if position is None or not self._may_edit():
             return
+        snap = self._snapshot()
         labbook.remove_probe(self._project, row["blot_id"], row["channel_index"], position,
                              timestamp_utc=_now())
-        self._commit()
+        self._commit(snap)
         self._reload_probe_list()
         self._apply_read_only()
 
@@ -475,8 +493,11 @@ class LabBookTab(QWidget):
         entry = self._library_entry(*choice)
         if entry is None:
             return
+        snap = self._snapshot()
         record = labbook.copy_from_library(self._project, kind, entry, timestamp_utc=_now())
-        self._commit()
+        if not self._commit(snap):
+            self._reload_records()
+            return
         self._reload_records()
         row = self._current_probe_row()
         if row is not None:
@@ -577,13 +598,14 @@ class LabBookTab(QWidget):
         if not self._may_edit():
             form.mark_unsaved(field)
             return
+        snap = self._snapshot()
         try:
             changed = labbook.change_record(self._project, kind, record_id, field, value,
                                             timestamp_utc=_now())
         except ValueError as e:
             QMessageBox.warning(self, "Lab book", str(e))
             return
-        if changed and not self._commit():
+        if changed and not self._commit(snap):
             form.mark_unsaved(field)
             return
         form.accept(field)
@@ -592,10 +614,11 @@ class LabBookTab(QWidget):
     def _new_record(self, kind: str) -> None:
         if not self._may_edit():
             return
+        snap = self._snapshot()
         record = labbook.add_record(self._project, kind, timestamp_utc=_now(),
                                     name="New antibody" if kind == ANTIBODY else "New method")
-        self._commit()
-        self._selected_record = (kind, record.id)
+        if self._commit(snap):
+            self._selected_record = (kind, record.id)
         self._reload_records()
 
     def _record_from_library(self) -> None:
@@ -607,9 +630,10 @@ class LabBookTab(QWidget):
         entry = self._library_entry(*choice)
         if entry is None:
             return
+        snap = self._snapshot()
         record = labbook.copy_from_library(self._project, choice[0], entry, timestamp_utc=_now())
-        self._commit()
-        self._selected_record = (choice[0], record.id)
+        if self._commit(snap):
+            self._selected_record = (choice[0], record.id)
         self._reload_records()
 
     def _save_to_library(self) -> None:
@@ -650,9 +674,10 @@ class LabBookTab(QWidget):
         differences = labbook.update_differences(record, entry)
         if differences and not self.confirm_update(differences):
             return
+        snap = self._snapshot()
         if labbook.update_from_library(self._project, kind, record.id, entry,
                                        timestamp_utc=_now()):
-            self._commit()
+            self._commit(snap)
         self._reload_records()
 
     def _remove_record(self) -> None:
@@ -669,9 +694,10 @@ class LabBookTab(QWidget):
             return
         if not self.confirm_remove(record.name or record.id):
             return
+        snap = self._snapshot()
         labbook.remove_record(self._project, kind, record.id, timestamp_utc=_now())
-        self._commit()
-        self._selected_record = None
+        if self._commit(snap):
+            self._selected_record = None
         self._reload_records()
 
     # ------------------------------------------------------------------

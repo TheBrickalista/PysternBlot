@@ -283,7 +283,11 @@ _PROBE_ORDER = ("primary_antibody_id", "primary_dilution", "primary_incubation",
 class ProbeForm(_FieldForm):
     """What one ECL blot or NIR channel was probed and imaged with. Pickers
     list the project's records, "(none)", and "From library…"; picking that
-    last item emits library_requested(field) instead of a commit."""
+    last item emits library_requested(field) instead of a commit.
+
+    When the blot or channel is linked to a loading plan, the plan's amounts
+    win (decision 9): set_amount_summary(text) shows them read-only in place
+    of the free-text Amount loaded field, whose stored value is kept."""
     library_requested = Signal(str)
 
     def __init__(self, parent=None):
@@ -291,6 +295,7 @@ class ProbeForm(_FieldForm):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout()
+        self._form = form
         root.addLayout(form)
         for field in _PROBE_ORDER:
             if field in PROBE_PICKERS:
@@ -298,6 +303,15 @@ class ProbeForm(_FieldForm):
                 w.setMinimumWidth(220)
             else:
                 self._add_text(form, field, PROBE_LABELS[field])
+            if field == "amount_loaded":
+                self.amount_summary = QLabel("")
+                self.amount_summary.setWordWrap(True)
+                self.amount_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                self.amount_summary.setToolTip(
+                    "From the loading plan (Gels page). The text typed here before is kept "
+                    "and used again if the link is removed.")
+                form.addRow("Amount loaded (plan)", self.amount_summary)
+                form.setRowVisible(self.amount_summary, False)
         self._widgets["amount_loaded"].setPlaceholderText("e.g. 20 µg per lane")
         self.acquisition_title = QLabel("Acquisition (from the image file, read-only)")
         self.acquisition_title.setStyleSheet("font-weight: 600; margin-top: 8px;")
@@ -336,6 +350,16 @@ class ProbeForm(_FieldForm):
                 w.addItem(text, value)
             w.addItem("From library…", FROM_LIBRARY)
             w.blockSignals(False)
+
+    def set_amount_summary(self, text: str | None) -> None:
+        """The plan's amounts (read-only) in place of the Amount loaded field
+        when linked to a plan; None shows the field again."""
+        self.amount_summary.setText(text or "")
+        self._form.setRowVisible(self._widgets["amount_loaded"], text is None)
+        self._form.setRowVisible(self.amount_summary, text is not None)
+
+    def amount_field_shown(self) -> bool:
+        return not self._widgets["amount_loaded"].isHidden()
 
     def set_probe(self, probe, acquisition: list[str]) -> None:
         self.load(probe.model_dump() if probe is not None else {})

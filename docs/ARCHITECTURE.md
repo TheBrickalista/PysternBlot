@@ -327,8 +327,9 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
   `legend_rows_resized`, `legend_row_changed`). `MainWindow._on_legend_changed`
   logs them, then saves. A row's font spin goes through the gesture committer
   (`legend_row_font_size_changed`).
-- **`lab_book_tab.py`** — the Lab book tab (pages *Blots & channels*,
-  *Antibodies & methods* and *Notes*), bound like the legend tab
+- **`lab_book_tab.py`** — the Lab book tab (pages *Gels*, *Blots &
+  channels*, *Antibodies & methods* and *Notes*; it opens on *Blots &
+  channels*), bound like the legend tab
   (`LabBookTab.bind(project, host)`). Every change is a `labbook.py` call
   (which logs it) made after `host.lab_book_may_edit()` and followed by
   `host.lab_book_committed()`, which is True only if project.json was
@@ -340,6 +341,14 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
   refused or unsaved edit keeps its text, marked amber, until the tab is
   shown again. Forms are in
   `lab_book_forms.py` (one commit per edit, never per keystroke).
+- **`lab_book_gels.py`** — the Gels page (`GelsPage`: plans, `LaneEditor`,
+  `CategoriesDialog`) and the gel box of Blots & channels (`GelLinkBox`).
+  Changes go through `apply_change()` (may edit, `labbook` call, save, roll
+  back if not written). Lane values and category names come from the legend's
+  menu list (`host.lab_book_legend_suggestions`), as the Legend tab's do.
+  **`gel_mockup.py`** draws one gel (`GelMockup`); its layout maths and hit
+  tests are in the Qt-free **`gel_layout.py`**. A bracket drag emits one
+  `range_changed` at release.
 - **`lab_book_notes.py`** — the Notes page. It only appends:
   `labbook.add_entry`, `revise_entry` (Correct…, through the composer) and
   `withdraw_entry`; nothing edits a stored version. Text is shown as plain
@@ -576,6 +585,20 @@ written).
   `remove_probe()` (logged `probe_record_removed` with the old record).
 - **Library:** `presets/lab_library.json` (`models.LabLibrary`), created empty
   by `Workspace.ensure()`; projects copy from it and never reference it.
+- **Loading plans:** `add_gel`, `rename_gel`, `set_gel_preset`, `remove_gel`
+  (refused while `gel_users()`: gel links, latest note versions),
+  `set_categories` (values follow by name; renames explicit, carried),
+  `resize_lanes` (refused past a link's range), `set_lane_field`,
+  `set_lane_value`, `fill_down` (one `gel_lane_changed` for the run). Gel
+  links: `set_gel_link` (default range per §7.3: `default_range`),
+  `effective_gel_link` (a channel inherits its blot's), `remove_gel_link`
+  (duplicates). Read-only helpers: `amount_summary` (the plan's amounts win
+  when linked; the probe record's `amount_loaded` is kept),
+  `lane_count_warning`, `marker_set_warnings` (a link, not a sync). None of
+  it is in `panel`, so `render_key` is unchanged.
+- **Legend lanes:** `lane_reference_rows(legend)` (every lower row, else the
+  last upper row) is the one rule; `transparency._lane_reference_rows` calls
+  it, and `legend_lane_count()` counts its cells.
 
 ## NIR multichannel fluorescence
 

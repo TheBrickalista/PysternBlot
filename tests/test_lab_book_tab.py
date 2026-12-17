@@ -83,10 +83,10 @@ def _field(tab, name):
 # Pages and rows
 # ---------------------------------------------------------------------------
 
-def test_only_the_three_pages(qapp, tmp_path):
+def test_only_the_four_pages(qapp, tmp_path):
     tab, _, _ = _tab(tmp_path)
     assert [tab.pages.tabText(i) for i in range(tab.pages.count())] == [
-        PAGE_PROBES, PAGE_RECORDS, "Notes"]
+        "Gels", PAGE_PROBES, PAGE_RECORDS, "Notes"]
 
 
 def test_one_row_per_ecl_blot_and_nir_channel_and_missing_kept(qapp, tmp_path):

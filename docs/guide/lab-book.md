@@ -1,14 +1,55 @@
 # Lab book tab
 
 The **Lab book** tab, after **Legend**, holds what the figure needs to be
-reproducible: what each blot or NIR channel was probed and imaged with, the
-antibodies and methods behind it, and dated notes. It is the digital version of writing on
+reproducible: how each gel was loaded, what each blot or NIR channel was
+probed and imaged with, the antibodies and methods behind it, and dated
+notes. It is the digital version of writing on
 the film. It is not a full electronic lab notebook, and it never changes the
 figure.
 
 Every change you make here is recorded in the project's operation log and
 saved at once. The lab book is stored in the project, so it travels with it in
 a `.pbarchive`.
+
+## Gels
+
+One loading plan per gel: what went in each lane. Several blots can come from
+one gel (a cut membrane, stripping and reprobing).
+
+- **New gel** adds a plan with 10 lanes; **Rename…** and **Remove…** act on
+  the gel shown. A gel cannot be removed while a blot, a channel or a note
+  points to it: the message names them.
+- **Gel preset** is one of the project's method presets of kind *Gel* (for
+  example "4–12 % Bis-Tris"), added under **Antibodies & methods**.
+- **Lanes** sets the number of lanes (1 to 50). Removing lanes that hold
+  something asks first; it is refused while a blot's lane range would end past
+  the last lane.
+- **Edit categories…** sets the columns of the plan, which are the legend's
+  row labels (for example *siRNA*, *Treatment*), picked from the same menu
+  list as the Legend tab. **Rename…** keeps the lanes' values; **Remove…**
+  asks first, listing the lanes that hold a value; moving a category up or
+  down keeps its values.
+
+The drawing shows the wells, with each lane's sample (or its values), ladder
+lanes with marks and empty lanes hatched. Under the wells, a bracket for each
+blot or channel linked to the gel shows its lanes; drag a bracket's end to
+change them.
+
+Click a lane to edit it below the drawing; **Shift**-click (or
+**Shift+←/→**) selects a run of lanes, and **Fill down** copies one field of
+the first selected lane to the others in one step. For each lane:
+
+| Field | What to enter |
+|---|---|
+| **Sample** | What was loaded. It is printed on original-data pages and exports: for patient samples, use codes. |
+| One field per category | The lane's value, picked from the legend's menu list or typed (it is then added to the list) |
+| **Volume (µL)**, **Protein (µg)** | Numbers of 0 or more; protein is optional. Anything else stays outlined in red and is not saved until corrected. |
+| **Ladder**, marker set | A ladder lane and its marker set. When every linked blot uses the same ladder marker set, it is chosen for you. |
+| **Note** | Short, e.g. *empty*, *omitted* |
+
+If a ladder lane's marker set differs from the ladder or overlay ladder of a
+linked blot, a warning says so; nothing is changed on either side. The plan
+never changes the figure or the legend.
 
 ## Blots & channels
 
@@ -24,6 +65,25 @@ order of the panel; rows not in the figure say so. Select a row to describe it:
 | **Blocking**, **Transfer**, **Imaging** | One of the project's method presets of that kind |
 | **Imaging note** | Anything about the acquisition the file does not record |
 
+Above the fields, **Gel** and **Lanes** link the blot or channel to a loading
+plan and to the gel lanes its figure crop shows (for example lanes 2–9).
+When you pick a gel, the lanes are set to match the legend: lanes 1 to N if
+the gel has the legend's N lanes, else as many as both have. If the range
+covers a different number of lanes than the legend, a warning says so.
+
+For a NIR channel, a new link applies to **All channels of this blot** unless
+you choose **This channel only**. A channel without its own link shows its
+blot's as inherited (changes there apply to every channel); **Set for this
+channel** gives it its own, starting as a copy of the blot's, which you can then
+edit (a channel can have its own crop, so its own lanes) without changing the
+blot's link or the other channels. **Use the blot's link** removes the
+channel's own link, and the channel inherits the blot's again.
+
+When a blot or channel is linked to a plan, **Amount loaded** shows the
+plan's amounts for its lanes (for example "20 µg, lanes 2–9") instead of the
+text field. What you typed before is kept, and comes back if you remove the
+link.
+
 Below the fields, **Acquisition** shows what the image file itself records
 (instrument, exposure, …), read-only.
 
@@ -34,8 +94,8 @@ unless you accept.
 If a blot or channel is removed from the project, its record is kept and shown
 greyed as **missing**: nothing in the lab book is deleted silently.
 
-A row marked **conflict: 2 records** has two records for the same blot or
-channel, which only an edited `project.json` can produce. PysternBlot does
+A row marked **conflict: 2 records** (or **conflict: 2 gel links**) has two
+records for the same blot or channel, which only an edited `project.json` can produce. PysternBlot does
 not choose between them: the row cannot be edited, and the panel lists what
 each record says. Click **Remove a record…** and choose the one to remove;
 the removal is recorded in the log. The integrity report lists the conflict

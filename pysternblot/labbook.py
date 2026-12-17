@@ -53,6 +53,9 @@ from .models import (
     LAB_BOOK_SCHEMA,
     AntibodyRecord,
     EntryLink,
+    GelLane,
+    GelLink,
+    GelPlan,
     LabBook,
     LabLibrary,
     LibraryOrigin,
@@ -640,12 +643,14 @@ _PROBE_METHOD_FIELDS = ("blocking_id", "transfer_id", "imaging_id")
 
 
 class DuplicateKeyError(LookupError):
-    """More than one probe record for one blot or channel (e.g. a hand-edited
-    project.json). Never resolved by picking one: the user removes one."""
+    """More than one probe record (or gel link) for one blot or channel
+    (e.g. a hand-edited project.json). Never resolved by picking one: the
+    user removes one."""
 
-    def __init__(self, blot_id: str, channel_index: int | None, records: list):
+    def __init__(self, blot_id: str, channel_index: int | None, records: list,
+                 what: str = "probe records"):
         self.blot_id, self.channel_index, self.records = blot_id, channel_index, records
-        super().__init__(f"{len(records)} probe records for {probe_key(blot_id, channel_index)}.")
+        super().__init__(f"{len(records)} {what} for {probe_key(blot_id, channel_index)}.")
 
 
 class RecordInUseError(ValueError):
@@ -1029,3 +1034,538 @@ def acquisition_lines(metadata: Any) -> list[str]:
             value = ", ".join(str(v) for v in value)
         lines.append(f"{key}: {value}")
     return lines
+
+
+# ---------------------------------------------------------------------------
+# Legend lanes (shared with transparency.py)
+# ---------------------------------------------------------------------------
+
+def lane_reference_rows(legend) -> list:
+    """The legend rows whose cells sit one per lane
+    (render.draw_legend_into_scene): every lower row, else the last upper
+    row. transparency._lane_reference_rows calls this."""
+    if legend.lower_rows:
+        return list(legend.lower_rows)
+    return [legend.upper_rows[-1]] if legend.upper_rows else []
+
+
+def legend_lane_count(project: Project) -> int:
+    """N, the lanes the figure's legend shows: the cells of its lane
+    reference rows (the longest, should they differ); 0 without a legend."""
+    rows = lane_reference_rows(project.panel.legend)
+    return max((len(row.cells or []) for row in rows), default=0)
+
+
+# ---------------------------------------------------------------------------
+# Loading plans (one per gel) and gel links
+# ---------------------------------------------------------------------------
+
+GEL_ADDED = "gel_plan_added"
+GEL_REMOVED = "gel_plan_removed"
+GEL_RENAMED = "gel_plan_renamed"
+GEL_PRESET_CHANGED = "gel_plan_preset_changed"
+GEL_CATEGORIES_CHANGED = "gel_categories_changed"
+GEL_LANES_RESIZED = "gel_lanes_resized"
+GEL_LANE_CHANGED = "gel_lane_changed"
+GEL_LINK_CHANGED = "gel_link_changed"
+
+MAX_LANES = 50
+LANE_FIELDS = ("sample", "volume_ul", "protein_ug", "ladder", "marker_set_id", "note")
+_AMOUNT_FIELDS = ("volume_ul", "protein_ug")
+
+
+class GelInUseError(ValueError):
+    """A gel change refused because gel links or notes point to the gel (or
+    to lanes a smaller gel would no longer have)."""
+
+    def __init__(self, message: str, users: list[str]):
+        self.users = users
+        super().__init__(message + " " + "; ".join(users) + ".")
+
+
+def find_gel(lab_book: LabBook | None, gel_id: str | None) -> GelPlan | None:
+    if lab_book is None or gel_id is None:
+        return None
+    return next((g for g in lab_book.gels if g.id == gel_id), None)
+
+
+def _gel(project: Project, gel_id: str) -> GelPlan:
+    gel = find_gel(project.lab_book, gel_id)
+    if gel is None:
+        raise KeyError(f"No gel {gel_id!r} in the lab book.")
+    return gel
+
+
+def _new_gel_id(lab_book: LabBook) -> str:
+    used = {g.id for g in lab_book.gels}
+    while True:
+        gel_id = "gel_" + uuid.uuid4().hex[:10]
+        if gel_id not in used:
+            return gel_id
+
+
+def _log_gel(project: Project, operation: str, gel_id: str, field: str, old: Any, new: Any,
+             timestamp_utc: str, note: str | None = None) -> None:
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=operation, target_type="lab_book",
+        target_id=gel_id, field=field, old_value=old, new_value=new, note=note))
+
+
+def _dump_lanes(gel: GelPlan) -> list[dict[str, Any]]:
+    return [lane.model_dump(mode="json") for lane in gel.lanes]
+
+
+def _ranges(numbers: list[int]) -> str:
+    """[2, 3, 4, 7] -> "2–4, 7"."""
+    out, numbers = [], sorted(numbers)
+    i = 0
+    while i < len(numbers):
+        j = i
+        while j + 1 < len(numbers) and numbers[j + 1] == numbers[j] + 1:
+            j += 1
+        out.append(str(numbers[i]) if i == j else f"{numbers[i]}–{numbers[j]}")
+        i = j + 1
+    return ", ".join(out)
+
+
+def add_gel(project: Project, *, timestamp_utc: str, name: str | None = None,
+            n_lanes: int = 10) -> GelPlan:
+    """A new loading plan with n_lanes empty lanes, logged gel_plan_added
+    with the whole plan."""
+    if not 1 <= n_lanes <= MAX_LANES:
+        raise ValueError(f"A gel has 1 to {MAX_LANES} lanes.")
+    lab_book = ensure_lab_book(project, timestamp_utc)
+    gel = GelPlan(id=_new_gel_id(lab_book),
+                  name=(name or "").strip() or f"Gel {len(lab_book.gels) + 1}",
+                  lanes=[GelLane() for _ in range(n_lanes)])
+    lab_book.gels.append(gel)
+    _log_gel(project, GEL_ADDED, gel.id, "lab_book.gels", None, gel.model_dump(mode="json"),
+             timestamp_utc)
+    return gel
+
+
+def rename_gel(project: Project, gel_id: str, name: str, *, timestamp_utc: str) -> bool:
+    gel = _gel(project, gel_id)
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("A gel needs a name.")
+    if name == gel.name:
+        return False
+    old, gel.name = gel.name, name
+    _log_gel(project, GEL_RENAMED, gel_id, f"lab_book.gels[{gel_id}].name", old, name,
+             timestamp_utc)
+    return True
+
+
+def set_gel_preset(project: Project, gel_id: str, preset_id: str | None, *,
+                   timestamp_utc: str) -> bool:
+    """The gel's method preset (kind "gel"), or None."""
+    gel = _gel(project, gel_id)
+    preset_id = preset_id or None
+    if preset_id is not None and find_record(project.lab_book, METHOD, preset_id) is None:
+        raise ValueError(f"No method preset {preset_id!r} in the lab book.")
+    if preset_id == gel.gel_preset_id:
+        return False
+    old, gel.gel_preset_id = gel.gel_preset_id, preset_id
+    _log_gel(project, GEL_PRESET_CHANGED, gel_id, f"lab_book.gels[{gel_id}].gel_preset_id",
+             old, preset_id, timestamp_utc)
+    return True
+
+
+def gel_links_to(lab_book: LabBook | None, gel_id: str) -> list[GelLink]:
+    return [link for link in (lab_book.gel_links if lab_book else []) if link.gel_id == gel_id]
+
+
+def _link_where(link) -> str:
+    return f"blot {link.blot_id}" + (
+        f" ch{link.channel_index}" if link.channel_index is not None else "")
+
+
+def gel_users(project: Project, gel_id: str) -> list[str]:
+    """What points to a gel, as phrases: its gel links, and notes whose
+    latest version (withdrawn or not) links to it. Earlier versions do not
+    count: they keep their link, shown as missing."""
+    lab_book = project.lab_book
+    users = [f"{_link_where(link)} (lanes {link.first_lane}–{link.last_lane})"
+             for link in gel_links_to(lab_book, gel_id)]
+    for entry in (current_entries(lab_book) if lab_book is not None else []):
+        if any(link.kind == "gel" and link.gel_id == gel_id for link in entry.links):
+            users.append(f"the note of {entry.experiment_date}" if entry.experiment_date
+                         else f"note {entry.entry_id}")
+    return users
+
+
+def remove_gel(project: Project, gel_id: str, *, timestamp_utc: str) -> GelPlan:
+    """Remove a gel nothing points to, logged gel_plan_removed with the
+    whole plan; GelInUseError (nothing changed) otherwise."""
+    gel = _gel(project, gel_id)
+    users = gel_users(project, gel_id)
+    if users:
+        raise GelInUseError(f"“{gel.name or gel.id}” is used by:", users)
+    project.lab_book.gels.remove(gel)
+    _log_gel(project, GEL_REMOVED, gel_id, "lab_book.gels", gel.model_dump(mode="json"), None,
+             timestamp_utc)
+    return gel
+
+
+def category_lanes(gel: GelPlan, category: str) -> list[int]:
+    """Lanes (from 1) holding a value for category."""
+    if category not in gel.categories:
+        return []
+    i = gel.categories.index(category)
+    return [n for n, lane in enumerate(gel.lanes, start=1)
+            if i < len(lane.values) and (lane.values[i] or "").strip()]
+
+
+def set_categories(project: Project, gel_id: str, categories: list[str], *,
+                   renames: dict[str, str] | None = None, timestamp_utc: str) -> bool:
+    """Set the plan's categories (legend row labels), in order, in one
+    gel_categories_changed entry (whole {categories, lanes} before and
+    after). Values follow their category by name: a reordered category
+    keeps its values, a renamed one (renames: old -> new) carries them, a
+    removed one's values go (the caller asks first: category_lanes), a new
+    one starts empty."""
+    gel = _gel(project, gel_id)
+    renames = {o: n for o, n in (renames or {}).items() if o != n}
+    new = [c.strip() for c in categories]
+    if any(not c for c in new):
+        raise ValueError("A category needs a name.")
+    if len({c.casefold() for c in new}) != len(new):
+        raise ValueError("Two categories have the same name.")
+    source_of = {n: o for o, n in renames.items()}
+    old_index = {c: i for i, c in enumerate(gel.categories)}
+    if new == gel.categories and not renames:
+        return False
+    old = {"categories": list(gel.categories), "lanes": _dump_lanes(gel)}
+    for lane in gel.lanes:
+        values = list(lane.values) + [""] * (len(gel.categories) - len(lane.values))
+        lane.values = [values[old_index[source_of.get(c, c)]]
+                       if source_of.get(c, c) in old_index else "" for c in new]
+    removed = [c for c in gel.categories if c not in renames and c not in new]
+    added = [c for c in new if c not in source_of and c not in old_index]
+    gel.categories = new
+    parts = [f"renamed {o} -> {n}" for o, n in renames.items()]
+    parts += [f"removed {c}" for c in removed] + [f"added {c}" for c in added]
+    _log_gel(project, GEL_CATEGORIES_CHANGED, gel_id, f"lab_book.gels[{gel_id}].categories",
+             old, {"categories": list(new), "lanes": _dump_lanes(gel)}, timestamp_utc,
+             note="; ".join(parts) or "reordered")
+    return True
+
+
+def _lane_empty(lane: GelLane) -> bool:
+    return lane == GelLane(values=[""] * len(lane.values))
+
+
+def lanes_with_content(gel: GelPlan, from_lane: int) -> list[int]:
+    """Lanes from from_lane (from 1) on that hold anything."""
+    return [n for n, lane in enumerate(gel.lanes, start=1)
+            if n >= from_lane and not _lane_empty(lane)]
+
+
+def resize_lanes(project: Project, gel_id: str, n_lanes: int, *, timestamp_utc: str) -> bool:
+    """1 to MAX_LANES lanes, logged gel_lanes_resized (lanes before and
+    after). Refused (GelInUseError) while a gel link's range would end past
+    the last lane; trimmed lanes' content goes (the caller asks first:
+    lanes_with_content)."""
+    gel = _gel(project, gel_id)
+    if not 1 <= n_lanes <= MAX_LANES:
+        raise ValueError(f"A gel has 1 to {MAX_LANES} lanes.")
+    if n_lanes == len(gel.lanes):
+        return False
+    beyond = [f"{_link_where(link)} (lanes {link.first_lane}–{link.last_lane})"
+              for link in gel_links_to(project.lab_book, gel_id) if link.last_lane > n_lanes]
+    if beyond:
+        raise GelInUseError(f"{gel.name or gel.id} cannot have {n_lanes} lanes: the range of",
+                            beyond)
+    old = _dump_lanes(gel)
+    if n_lanes < len(gel.lanes):
+        del gel.lanes[n_lanes:]
+    else:
+        gel.lanes += [GelLane(values=[""] * len(gel.categories))
+                      for _ in range(n_lanes - len(gel.lanes))]
+    _log_gel(project, GEL_LANES_RESIZED, gel_id, f"lab_book.gels[{gel_id}].lanes", old,
+             _dump_lanes(gel), timestamp_utc, note=f"{len(old)} -> {n_lanes} lanes")
+    return True
+
+
+def parse_amount(value: Any) -> float | None:
+    """A volume or protein amount: None for blank; ValueError if it is not a
+    number >= 0 (the field then keeps its text, outlined, uncommitted)."""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        number = float(str(value).strip().replace(",", "."))
+    except ValueError:
+        raise ValueError(f"{value!r} is not a number.") from None
+    if not number >= 0 or number == float("inf"):
+        raise ValueError(f"{value!r} is not a number >= 0.")
+    return number
+
+
+def ladder_marker_default(project: Project, gel_id: str) -> str | None:
+    """The marker set every blot linked to the gel uses for its ladder, when
+    they all agree (and there is one); else None."""
+    blots = {b.id: b for b in project.panel.blots}
+    ids = {blots[link.blot_id].ladder.marker_set_id
+           for link in gel_links_to(project.lab_book, gel_id) if link.blot_id in blots}
+    return ids.pop() if len(ids) == 1 else None
+
+
+def _lane_value(project: Project, gel_id: str, field: str, value: Any) -> Any:
+    if field in _AMOUNT_FIELDS:
+        return parse_amount(value)
+    if field == "ladder":
+        return bool(value)
+    if field == "marker_set_id":
+        return value or None
+    return (value or "").strip()
+
+
+def set_lane_field(project: Project, gel_id: str, lane: int, field: str, value: Any, *,
+                   timestamp_utc: str) -> bool:
+    """One field of one lane (lane from 1), logged gel_lane_changed (the lane
+    before and after). Ticking ladder defaults its marker set to the linked
+    blots' common one; unticking clears it; both in the same entry."""
+    if field not in LANE_FIELDS:
+        raise ValueError(f"Not a lane field: {field!r}")
+    gel = _gel(project, gel_id)
+    target = gel.lanes[lane - 1]
+    value = _lane_value(project, gel_id, field, value)
+    if getattr(target, field) == value:
+        return False
+    old = target.model_dump(mode="json")
+    setattr(target, field, value)
+    if field == "ladder":
+        target.marker_set_id = ladder_marker_default(project, gel_id) if value else None
+    _log_gel(project, GEL_LANE_CHANGED, gel_id, f"lab_book.gels[{gel_id}].lanes[{lane}]", old,
+             target.model_dump(mode="json"), timestamp_utc, note=f"lane {lane}: {field}")
+    return True
+
+
+def set_lane_value(project: Project, gel_id: str, lane: int, category: str, value: str, *,
+                   timestamp_utc: str) -> bool:
+    """One category value of one lane, logged gel_lane_changed."""
+    gel = _gel(project, gel_id)
+    i = gel.categories.index(category)
+    target = gel.lanes[lane - 1]
+    value = (value or "").strip()
+    values = list(target.values) + [""] * (len(gel.categories) - len(target.values))
+    if values[i] == value and len(target.values) == len(values):
+        return False
+    old = target.model_dump(mode="json")
+    values[i] = value
+    target.values = values
+    _log_gel(project, GEL_LANE_CHANGED, gel_id, f"lab_book.gels[{gel_id}].lanes[{lane}]", old,
+             target.model_dump(mode="json"), timestamp_utc, note=f"lane {lane}: {category}")
+    return True
+
+
+def fill_down(project: Project, gel_id: str, lanes: list[int], *, field: str | None = None,
+              category: str | None = None, timestamp_utc: str) -> bool:
+    """Copy the first lane's field (or category value) to the other lanes:
+    one gesture, one gel_lane_changed entry with every lane changed."""
+    gel = _gel(project, gel_id)
+    lanes = sorted(set(lanes))
+    if len(lanes) < 2:
+        return False
+    source = gel.lanes[lanes[0] - 1]
+    if category is not None:
+        i = gel.categories.index(category)
+        value = source.values[i] if i < len(source.values) else ""
+        label = category
+    elif field in LANE_FIELDS:
+        value, label = getattr(source, field), field
+    else:
+        raise ValueError(f"Not a lane field: {field!r}")
+    changed, before, after = [], [], []
+    for n in lanes[1:]:
+        target = gel.lanes[n - 1]
+        old = target.model_dump(mode="json")
+        if category is not None:
+            values = list(target.values) + [""] * (len(gel.categories) - len(target.values))
+            values[i] = value
+            target.values = values
+        else:
+            setattr(target, field, value)
+            if field == "ladder":
+                target.marker_set_id = source.marker_set_id
+        if target.model_dump(mode="json") != old:
+            changed.append(n)
+            before.append(old)
+            after.append(target.model_dump(mode="json"))
+    if not changed:
+        return False
+    _log_gel(project, GEL_LANE_CHANGED, gel_id,
+             f"lab_book.gels[{gel_id}].lanes[{_ranges(changed)}]",
+             {"lanes": changed, "records": before}, {"lanes": changed, "records": after},
+             timestamp_utc,
+             note=f"fill down from lane {lanes[0]}: {label} = {value!r}, lanes {_ranges(changed)}")
+    return True
+
+
+def find_gel_links(lab_book: LabBook | None, blot_id: str, channel_index: int | None) -> list:
+    """Every gel link for this blot (channel_index None) or channel."""
+    if lab_book is None:
+        return []
+    return [g for g in lab_book.gel_links
+            if g.blot_id == blot_id and g.channel_index == channel_index]
+
+
+def find_gel_link(lab_book: LabBook | None, blot_id: str, channel_index: int | None):
+    """The gel link for this blot or channel itself (not inherited), or None;
+    DuplicateKeyError if there are several."""
+    found = find_gel_links(lab_book, blot_id, channel_index)
+    if len(found) > 1:
+        raise DuplicateKeyError(blot_id, channel_index, found, "gel links")
+    return found[0] if found else None
+
+
+def effective_gel_link(project: Project, blot_id: str,
+                       channel_index: int | None) -> tuple[GelLink | None, bool]:
+    """(link, inherited): a channel without its own link uses its blot's."""
+    own = find_gel_link(project.lab_book, blot_id, channel_index)
+    if own is not None or channel_index is None:
+        return own, False
+    blot_link = find_gel_link(project.lab_book, blot_id, None)
+    return blot_link, blot_link is not None
+
+
+def default_range(project: Project, gel: GelPlan) -> tuple[int, int]:
+    """When linking: lanes 1..N if the gel has the legend's N lanes, else
+    1..min(N, gel lanes) (the lane-count warning says so); all the gel's
+    lanes when there is no legend."""
+    n, lanes = legend_lane_count(project), len(gel.lanes)
+    return (1, lanes) if n == 0 else (1, min(n, lanes))
+
+
+def check_range(gel: GelPlan, first: int, last: int) -> None:
+    if not (1 <= first <= last <= len(gel.lanes)):
+        raise ValueError(f"Lanes {first}–{last} are not a range of the gel's "
+                         f"{len(gel.lanes)} lanes.")
+
+
+def set_gel_link(project: Project, blot_id: str, channel_index: int | None, gel_id: str | None,
+                 first: int | None = None, last: int | None = None, *,
+                 timestamp_utc: str) -> bool:
+    """Link a blot (channel_index None) or channel to a gel's lanes
+    first..last (the default range when not given), or remove its link
+    (gel_id None). One gel_link_changed entry (link before and after, null
+    when created or removed). DuplicateKeyError if it has several links."""
+    current = find_gel_link(project.lab_book, blot_id, channel_index)
+    old = current.model_dump(mode="json") if current is not None else None
+    key = probe_key(blot_id, channel_index)
+    if gel_id is None:
+        if current is None:
+            return False
+        project.lab_book.gel_links.remove(current)
+        new = None
+    else:
+        gel = _gel(project, gel_id)
+        if first is None or last is None:
+            if current is not None and current.gel_id == gel_id:
+                first, last = current.first_lane, current.last_lane
+            else:
+                first, last = default_range(project, gel)
+        check_range(gel, first, last)
+        link = GelLink(blot_id=blot_id, channel_index=channel_index, gel_id=gel_id,
+                       first_lane=first, last_lane=last)
+        if current is not None and current.model_dump() == link.model_dump():
+            return False
+        if current is None:
+            project.lab_book.gel_links.append(link)
+        else:
+            current.gel_id, current.first_lane, current.last_lane = gel_id, first, last
+            link = current
+        new = link.model_dump(mode="json")
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=GEL_LINK_CHANGED, target_type="lab_book",
+        target_id=blot_id, field=f"lab_book.gel_links[{key}]", old_value=old, new_value=new))
+    return True
+
+
+def remove_gel_link(project: Project, blot_id: str, channel_index: int | None, position: int,
+                    *, timestamp_utc: str):
+    """Remove one of several gel links for the same blot or channel
+    (position among find_gel_links(), from 0), logged gel_link_changed with
+    the removed link as old value and null as new. Only for a duplicate key."""
+    found = find_gel_links(project.lab_book, blot_id, channel_index)
+    if len(found) < 2:
+        raise ValueError(f"No conflict to resolve for {probe_key(blot_id, channel_index)}.")
+    link = found[position]
+    project.lab_book.gel_links.remove(link)
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=GEL_LINK_CHANGED, target_type="lab_book",
+        target_id=blot_id, field=f"lab_book.gel_links[{probe_key(blot_id, channel_index)}]",
+        old_value=link.model_dump(mode="json"), new_value=None,
+        note=f"Duplicate key: removed record {position + 1} of {len(found)}."))
+    return link
+
+
+def gel_link_summary(lab_book: LabBook, link) -> str:
+    gel = find_gel(lab_book, link.gel_id)
+    name = (gel.name or gel.id) if gel is not None else f"{link.gel_id} (missing)"
+    return f"{name}, lanes {link.first_lane}–{link.last_lane}"
+
+
+def _number(x: float) -> str:
+    return f"{x:g}"
+
+
+def amount_summary(gel: GelPlan, first: int, last: int) -> str:
+    """The amount loaded in lanes first..last, from the plan (decision 9):
+    "20 µg, lanes 2–9" when all sample lanes agree, else per lane; protein
+    when any lane has it, else volume. Ladder lanes are named apart."""
+    numbered = list(enumerate(gel.lanes, start=1))[first - 1:last]
+    samples = [(n, lane) for n, lane in numbered if not lane.ladder]
+    ladders = [n for n, lane in numbered if lane.ladder]
+    field, unit = (("protein_ug", "µg") if any(lane.protein_ug is not None for _, lane in samples)
+                   else ("volume_ul", "µL"))
+    amounts = [(n, getattr(lane, field)) for n, lane in samples]
+    span = f"lanes {first}–{last}" if first != last else f"lane {first}"
+    if not any(a is not None for _, a in amounts):
+        text = f"Not set in the plan ({span})"
+    elif len({a for _, a in amounts}) == 1:
+        text = f"{_number(amounts[0][1])} {unit}, {span}"
+    else:
+        text = " · ".join(f"lane {n}: " + (f"{_number(a)} {unit}" if a is not None else "—")
+                          for n, a in amounts)
+    if ladders:
+        text += " · " + ", ".join(f"lane {n}: ladder" for n in ladders)
+    return text
+
+
+def lane_count_warning(project: Project, link) -> str | None:
+    """"The figure shows N lanes, the range covers M." when they differ."""
+    n = legend_lane_count(project)
+    m = link.last_lane - link.first_lane + 1
+    if n and m != n:
+        return f"The figure shows {n} lanes, the range covers {m}."
+    return None
+
+
+def marker_set_warnings(project: Project, gel: GelPlan,
+                        blot_id: str | None = None) -> list[str]:
+    """A ladder lane's marker set against each linked blot's ladder and
+    overlay ladder (only blot_id's when given): a link, not a sync, so
+    differences are only reported. Lanes without a marker set are not
+    compared."""
+    names = {m.id: m.name for m in project.marker_sets}
+    blots = {b.id: b for b in project.panel.blots}
+    out: list[str] = []
+    blot_ids = list(dict.fromkeys(link.blot_id for link in gel_links_to(project.lab_book, gel.id)
+                                  if blot_id is None or link.blot_id == blot_id))
+    for n, lane in enumerate(gel.lanes, start=1):
+        if not lane.ladder or lane.marker_set_id is None:
+            continue
+        for linked_id in blot_ids:
+            blot = blots.get(linked_id)
+            if blot is None:
+                continue
+            for what, used in (("ladder", blot.ladder.marker_set_id),
+                               ("overlay ladder", blot.overlay_ladder.marker_set_id
+                                if blot.overlay_ladder is not None else None)):
+                if used is not None and used != lane.marker_set_id:
+                    out.append(f"Lane {n} is {names.get(lane.marker_set_id, lane.marker_set_id)}"
+                               f", but blot {blot.display_name or blot.id}'s {what} uses "
+                               f"{names.get(used, used)}.")
+    return out

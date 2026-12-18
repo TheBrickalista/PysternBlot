@@ -1051,6 +1051,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.legend_tab = LegendTab()
         self.legend_tab.changed.connect(self._on_legend_changed)
         self.legend_tab.font_size_edited.connect(self._on_legend_font_size_edited)
+        self.legend_tab.plan_warning_clicked.connect(self._on_legend_plan_warning_clicked)
         self.tabs.addTab(self.legend_tab, "Legend")
 
         # Lab book tab (ui/lab_book_tab.py, host: ui/lab_book_mixin.py)
@@ -1818,6 +1819,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
             )
         self._save_project()
         self._refresh_final_only(fit=True)
+        self._refresh_legend_plan_warning()
 
     def _on_legend_font_size_edited(self, section: str, index: int, old, new):
         """A tick of a legend row's font spin box: the screen follows, one

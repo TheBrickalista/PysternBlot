@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QSpinBox,
-    QScrollArea, QFrame, QDoubleSpinBox
+    QScrollArea, QFrame, QDoubleSpinBox, QPushButton
 )
 from PySide6.QtCore import Signal, Qt
 
@@ -31,9 +31,13 @@ class LegendTab(QWidget):
       against the legend as last committed
     - emits font_size_edited(section, index, old, new) on every tick of a
       row's font spin box (the window logs it once per gesture)
+    - shows, at the end of the top strip, the window's plan warning
+      (set_plan_warning; hidden by default) with a "Lab book ▸" button that
+      emits plan_warning_clicked
     """
     changed = Signal()
     font_size_edited = Signal(str, int, object, object)
+    plan_warning_clicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -77,6 +81,16 @@ class LegendTab(QWidget):
 
         top.addStretch(1)
 
+        # Shown only when a linked blot's loading plan differs from the
+        # legend (the window decides, labbook.legend_plan_warning).
+        self.plan_warning = QLabel("")
+        self.plan_warning.setStyleSheet("color: #92400e; background: #fef3c7; padding: 3px 6px;")
+        top.addWidget(self.plan_warning)
+        self.plan_warning_btn = QPushButton("Lab book ▸")
+        self.plan_warning_btn.clicked.connect(self.plan_warning_clicked)
+        top.addWidget(self.plan_warning_btn)
+        self.set_plan_warning(None)
+
         # --- scroll area for row editors ---
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -91,6 +105,12 @@ class LegendTab(QWidget):
         # containers for dynamic row widgets
         self._upper_row_widgets = []
         self._lower_row_widgets = []
+
+    def set_plan_warning(self, text: str | None) -> None:
+        """The amber plan warning in the top strip; None hides it."""
+        self.plan_warning.setText(text or "")
+        self.plan_warning.setVisible(bool(text))
+        self.plan_warning_btn.setVisible(bool(text))
 
     def bind(self, project, get_suggestions, add_suggestion):
         """

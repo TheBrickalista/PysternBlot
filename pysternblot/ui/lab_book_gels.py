@@ -809,6 +809,29 @@ class GelsPage(QWidget):
 # The gel box of Blots & channels
 # ---------------------------------------------------------------------------
 
+def differences_text(check) -> str:
+    """The check's details, one line each: the lane mapping when the counts
+    differ, the rows compared, each difference, and the categories not
+    compared."""
+    lines = []
+    if check.status == labbook.LANE_COUNT and check.differences is not None:
+        lines.append(f"Compared: the first {min(check.n_legend, check.n_range)} lanes "
+                     "(legend lane i ↔ gel lane first + i − 1).")
+    rows = labbook.compared_rows_text(check)
+    if rows:
+        lines.append(rows)
+    for d in check.differences:
+        lines.append(f"Lane {d.lane} (legend lane {d.legend_lane}), {d.category}: "
+                     f"plan “{d.plan}”, legend “{d.legend}”")
+    if check.unmatched:
+        lines.append("No legend row for: " + ", ".join(check.unmatched) + ".")
+    if check.not_compared:
+        lines.append("Not one cell per lane in the legend (not compared): "
+                     + ", ".join(check.not_compared) + ".")
+    return "\n".join(lines) if (check.differences or check.unmatched
+                                or check.not_compared) else ""
+
+
 SCOPE_BLOT, SCOPE_CHANNEL = "blot", "channel"
 
 
@@ -820,9 +843,16 @@ class GelLinkBox(QWidget):
     link" removes that link again, back to inheriting. Emits
     link_requested(target_channel_index_or_None, gel_id_or_None, first, last)
     (first/last 0: the default range) and resolve_requested() for a
-    duplicate-link conflict; the tab applies them."""
+    duplicate-link conflict; the tab applies them.
+
+    Under a link, the plan-vs-legend check (labbook.check_plan_vs_legend, as
+    of now), "Show differences", and the two fills, which emit
+    fill_legend_requested / fill_plan_requested (the tab previews, applies
+    and saves)."""
     link_requested = Signal(object, object, int, int)
     resolve_requested = Signal()
+    fill_legend_requested = Signal()
+    fill_plan_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -869,6 +899,27 @@ class GelLinkBox(QWidget):
         self.warning.setWordWrap(True)
         self.warning.setStyleSheet(_WARNING_STYLE)
         root.addWidget(self.warning)
+        check = QHBoxLayout()
+        self.check_label = QLabel("")
+        self.check_label.setWordWrap(True)
+        check.addWidget(self.check_label, 1)
+        self.diff_btn = QPushButton("Show differences")
+        self.diff_btn.setCheckable(True)
+        check.addWidget(self.diff_btn)
+        root.addLayout(check)
+        self.diff_view = QLabel("")
+        self.diff_view.setWordWrap(True)
+        self.diff_view.setStyleSheet("color: #374151; background: #f3f4f6; padding: 4px;")
+        self.diff_view.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        root.addWidget(self.diff_view)
+        fills = QHBoxLayout()
+        self.fill_legend_btn = QPushButton("Fill legend from loading plan…")
+        self.fill_plan_btn = QPushButton("Fill loading plan from legend…")
+        fills.addWidget(self.fill_legend_btn)
+        fills.addWidget(self.fill_plan_btn)
+        fills.addStretch(1)
+        root.addLayout(fills)
+        self._check = None
         self.conflict_label = QLabel("")
         self.conflict_label.setWordWrap(True)
         self.conflict_label.setStyleSheet(
@@ -882,6 +933,9 @@ class GelLinkBox(QWidget):
         self.own_btn.clicked.connect(self._make_own)
         self.blot_btn.clicked.connect(self._use_blot_link)
         self.resolve_btn.clicked.connect(self.resolve_requested)
+        self.diff_btn.toggled.connect(lambda _c: self._show_check())
+        self.fill_legend_btn.clicked.connect(self.fill_legend_requested)
+        self.fill_plan_btn.clicked.connect(self.fill_plan_requested)
         self.show_row(None, None)
 
     # ------------------------------------------------------------------
@@ -921,6 +975,8 @@ class GelLinkBox(QWidget):
             self.blot_btn.setVisible(False)
             self.scope_combo.setVisible(nir)
             self.warning.setVisible(False)
+            self._check = None
+            self._show_check()
             return
         if row is not None and project is not None and not row.get("missing"):
             try:
@@ -983,6 +1039,34 @@ class GelLinkBox(QWidget):
             spin.setEnabled(editable and link is not None and gel is not None)
         self.own_btn.setEnabled(editable)
         self.blot_btn.setEnabled(editable)
+        self._check = (labbook.check_plan_vs_legend(project, link)
+                       if link is not None and project is not None else None)
+        for btn in (self.fill_legend_btn, self.fill_plan_btn):
+            btn.setEnabled(editable and gel is not None)
+        self._show_check()
+
+    def check(self):
+        """The plan-vs-legend check shown (None: no link)."""
+        return self._check
+
+    def _show_check(self) -> None:
+        check = self._check
+        has = check is not None
+        self.check_label.setVisible(has)
+        for btn in (self.fill_legend_btn, self.fill_plan_btn):
+            btn.setVisible(has)
+        details = differences_text(check) if has else ""
+        self.diff_btn.setVisible(bool(details))
+        self.diff_btn.setText("Hide differences" if self.diff_btn.isChecked()
+                              else "Show differences")
+        self.diff_view.setText(details)
+        self.diff_view.setVisible(bool(details) and self.diff_btn.isChecked())
+        if not has:
+            return
+        rows = labbook.compared_rows_text(check)
+        self.check_label.setText(labbook.check_summary(check) + (f"\n{rows}" if rows else ""))
+        amber = check.status in (labbook.DIFFERS, labbook.LANE_COUNT)
+        self.check_label.setStyleSheet(_WARNING_STYLE if amber else "color: #4b5563;")
 
     def link(self):
         """(the effective link, inherited)."""

@@ -38,6 +38,24 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   on its own, Use the blot's link goes back to it. When linked, Amount loaded shows the plan's amounts
   instead of the typed text, which is kept. A ladder lane whose marker set
   differs from a linked blot's ladder is reported, never changed.
+- **Lab book: plan and legend**: under a gel link, a comparison of the plan
+  with the legend (matches, differs in which lanes, or another lane count),
+  with **Show differences**. **Fill legend from loading plan…** and **Fill
+  loading plan from legend…** copy one way or the other, for the linked
+  lanes only, after a preview with a checkbox and a **Write to** / **Read
+  from** row per category (by default the row of the same name, else the
+  row that sets the lanes when it has no left label, else a new row above
+  the blots, which leaves the figure's lanes unchanged); left labels are
+  never changed. A row picked other than the default is kept with the gel
+  link, and the comparison follows it. The comparison and the previews name
+  the row each category uses ("Sample: upper row 2 (unlabelled)", "(stored
+  choice)"). An empty legend reads "Legend empty in lanes 3–8 (Sample): fill
+  it from the loading plan?". OK is disabled while nothing is ticked. Fills
+  are logged and never automatic. The Legend tab says when it differs from a linked
+  plan (or is not filled from it), with a **Lab book ▸** button. The
+  integrity report gives each gel link's comparison. Blots & channels
+  numbers blots of one kind (ECL, or NIR) that share a name ("Blot 1 · Protein", "Blot 2
+  · Protein · ch0").
 - **Lab book → Notes**: dated notes linked to a blot, NIR channel or gel.
   Notes are append-only: **Correct…** adds a new version ("v2, corrects v1"),
   **Withdraw…** adds one with no text, and **History** shows every version.

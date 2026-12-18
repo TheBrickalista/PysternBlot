@@ -348,7 +348,15 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
   menu list (`host.lab_book_legend_suggestions`), as the Legend tab's do.
   **`gel_mockup.py`** draws one gel (`GelMockup`); its layout maths and hit
   tests are in the Qt-free **`gel_layout.py`**. A bracket drag emits one
-  `range_changed` at release.
+  `range_changed` at release. The gel box also shows the plan-vs-legend
+  check and the two fills; their preview dialog is **`lab_book_fill.py`**
+  (`FillDialog`). A legend fill snapshots `panel.legend` too
+  (`labbook.snapshot(project, legend=True)`), so a failed save restores it;
+  either way the host's `lab_book_legend_replaced()` reloads the Legend tab
+  with `reload_from_project()` (which resets its `_committed` baseline, so
+  `_record_edits` does not log the fill again) and redraws the figure. The
+  Legend tab's top strip shows `labbook.legend_plan_warning()` with a
+  "Lab book ▸" button; the Figure tab shows nothing.
 - **`lab_book_notes.py`** — the Notes page. It only appends:
   `labbook.add_entry`, `revise_entry` (Correct…, through the composer) and
   `withdraw_entry`; nothing edits a stored version. Text is shown as plain
@@ -601,6 +609,36 @@ written).
   it, and `legend_lane_count()` counts its cells. `legend_categories(legend)`
   (left labels of upper then lower rows, trimmed, blanks and case-insensitive
   duplicates skipped) gives `add_gel` a new plan's categories.
+- **Plan ↔ legend (spec 7.4):** `check_plan_vs_legend(project, link)` →
+  `LegendCheck` (`match`, `differs`, `lane_count`, `no_legend`, or
+  `missing_gel`), computed on display and in the report's `gel_links`
+  records (`legend_check`, `differences`), never stored. `assign_rows`
+  gives each category (and "Sample", a pseudo-category) one row readable
+  lane by lane, the same for the check and both fills: the row stored on
+  the link (`GelLink.legend_rows`, `{key: {zone, index}}`, only for a
+  non-default fill choice; left out of dumps while empty) while it exists
+  and is readable, else the trimmed, case-insensitive label match, else the
+  lane-reference row (only when its left label is empty) for the first key
+  still without one; values compare trimmed, case-sensitive.
+  `LegendCheck.rows` / `compared_rows_text` and `describe_row` name the rows
+  used ("upper row 2 (unlabelled)", "(stored choice)"). `legend_empty`
+  (report record too) flags a `differs` / `lane_count` check whose compared
+  legend cells are all empty, worded as "Legend empty in lanes …". Fill targets are those rows plus `NEW_UPPER`
+  (inserted just above the lane-reference row, or after the upper rows when
+  there are lower rows, so `lane_reference_rows` is unchanged) and
+  `NEW_LOWER`. A stored choice is logged as `gel_link_changed` on
+  `lab_book.gel_links[key].legend_rows` in the same save as its fill;
+  stored upper indices follow rows inserted above the lane row. Lanes map legend
+  lane i ↔ gel lane first + i − 1 for i = 1..min(M, N) (`lane_mapping`);
+  nothing beyond is compared or filled. `legend_lane_values` reads a
+  group-label upper row one level deep (a cell grouped over a lane group of
+  the lane reference covers it); deeper nesting is not compared. The pure
+  fills `fill_legend_from_plan` / `fill_plan_from_legend` and their
+  previews (`legend_fill_preview`, `plan_fill_preview`: per line the
+  options, old -> new each) choose nothing themselves; `fill_legend` /
+  `fill_plan` apply `{key: target}` (two keys on one row: `ValueError`) as
+  one `legend_filled_from_loading_plan` / `loading_plan_filled_from_legend`
+  entry. A legend fill changes `render_key`; a plan fill never does.
 
 ## NIR multichannel fluorescence
 

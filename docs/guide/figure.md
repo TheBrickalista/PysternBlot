@@ -169,6 +169,7 @@ embedded at full resolution without compression loss.
 Blots and channels excluded from the final figure get no page. Files that
 already exist in the folder are replaced only after you confirm.
 
+(lane-labels-on-the-pages)=
 #### Lane labels on the pages
 
 When at least one figure row is linked to a loading plan in the

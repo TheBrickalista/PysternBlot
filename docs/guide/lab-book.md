@@ -50,7 +50,7 @@ the first selected lane to the others in one step. For each lane:
 | **Note** | Short, e.g. *empty*, *omitted* |
 
 A lane's **Note** is included in the integrity report and the log, like
-the sample; for private remarks, use a [lab-book note](#notes). Lane notes
+the sample; for private remarks, use a [lab-book note](#lab-book-notes). Lane notes
 never appear on original-data pages, READMEs or journal instructions.
 
 If a ladder lane's marker set differs from the ladder or overlay ladder of a
@@ -212,6 +212,7 @@ The **RRID** field is checked as you type: an antibody RRID looks like
 leave the field). Text that does not look like an RRID is kept as you typed it
 and outlined in red. The format is checked; nothing is looked up online.
 
+(lab-book-notes)=
 ## Notes
 
 Notes are what you would write on the film or in your notebook: "membrane

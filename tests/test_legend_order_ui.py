@@ -238,9 +238,9 @@ def test_window_lane_note_and_group_warning_at_the_drop(window):
     moved = tab.row_editors("upper")[2]
     assert moved.row.left == "Cond." and not moved.notes.isHidden()
     assert moved.notes.text().splitlines() == [
-        "The figure's lanes now follow upper row 3 'Cond.'.",
-        "Group 1 of upper row 3 'Cond.' no longer labels lanes 1–2 of upper row 2 (unlabelled).",
-        "Group 2 of upper row 3 'Cond.' no longer labels lanes 3–4 of upper row 2 (unlabelled)."]
+        "The figure's lanes now follow upper row 3 “Cond.”.",
+        "Group 1 of upper row 3 “Cond.” no longer labels lanes 1–2 of upper row 2 (unlabelled).",
+        "Group 2 of upper row 3 “Cond.” no longer labels lanes 3–4 of upper row 2 (unlabelled)."]
     assert moved.notes.styleSheet().startswith("color: #92400e")
     assert moved.up_btn.hasFocus() or moved.down_btn.hasFocus() or not tab.isActiveWindow()
     # The next legend change clears the notes.

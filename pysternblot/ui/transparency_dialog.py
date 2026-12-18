@@ -12,12 +12,18 @@ With a journal profile (the "Original data for journals" export), the same
 dialog says what is written for that journal, asks for the final file name
 when the journal's name needs a figure number that the figure reference
 does not give, and ticks (and locks) the source files when the journal
-needs the raw originals. Without a profile it is unchanged."""
+needs the raw originals. Without a profile it is unchanged.
+
+When a figure row has a gel link (lane_labels=True), a "Lane labels on the
+pages" choice (loading_order.CHOICES; the figure legend by default, each
+time), with a hint for PLOS that the X-marks option matches its practice.
+Without one the dialog is as in 1.5.0 and the figure legend is used."""
 
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -35,6 +41,7 @@ from ..journal_source_data import (
     needs_figure_number,
     panel_folder_name,
 )
+from ..loading_order import CHOICE_LABELS, CHOICES, FIGURE_LEGEND, PLOS_HINT
 
 FINAL_NAME_HINT = ("Could not read a figure number from the figure reference: "
                    "type the final file name.")
@@ -45,9 +52,11 @@ PANEL_FOLDER_HINT = ("Could not read a panel from the figure reference: "
 class BlotTransparencyDialog(QDialog):
 
     def __init__(self, parent=None, figure_reference: str = "", folder: str = "",
-                 profile: Profile | None = None):
+                 profile: Profile | None = None, *, lane_labels: bool = False):
         super().__init__(parent)
         self.profile = profile
+        self.lane_labels_combo: QComboBox | None = None
+        self.plos_hint: QLabel | None = None
         self.final_name_edit: QLineEdit | None = None
         self.final_name_hint: QLabel | None = None
         self._final_name_typed = False
@@ -126,6 +135,20 @@ class BlotTransparencyDialog(QDialog):
                 form.addRow("", self.panel_folder_hint)
             self.figure_reference_edit.textChanged.connect(self._follow_figure_reference)
         form.addRow("Folder", folder_row)
+        if lane_labels:
+            self.lane_labels_combo = QComboBox()
+            for choice in CHOICES:
+                self.lane_labels_combo.addItem(CHOICE_LABELS[choice], choice)
+            self.lane_labels_combo.setCurrentIndex(CHOICES.index(FIGURE_LEGEND))
+            self.lane_labels_combo.setToolTip(
+                "Gel lanes outside the crop are not on the image: the loading order is "
+                "printed as text under it, for the rows linked to a gel in the Lab book.")
+            form.addRow("Lane labels on the pages", self.lane_labels_combo)
+            if profile is not None and profile.id == "plos":
+                self.plos_hint = QLabel(PLOS_HINT)
+                self.plos_hint.setWordWrap(True)
+                self.plos_hint.setStyleSheet("color: #4b5563;")
+                form.addRow("", self.plos_hint)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.buttons.button(QDialogButtonBox.Ok).setText("Export")
@@ -183,6 +206,13 @@ class BlotTransparencyDialog(QDialog):
         """(figure reference text, folder, include source files)."""
         return (self.figure_reference_edit.text(), self.folder_edit.text().strip(),
                 self.sources_cb.isChecked())
+
+    def loading_order(self) -> str:
+        """The lane-label choice (loading_order.CHOICES); the figure legend
+        when the choice is not offered."""
+        if self.lane_labels_combo is None:
+            return FIGURE_LEGEND
+        return self.lane_labels_combo.currentData()
 
     def final_name(self) -> str | None:
         """The journal's name for the assembled file: typed or derived here,

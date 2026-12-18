@@ -208,11 +208,11 @@ def test_a_labelled_lane_row_is_not_a_fallback():
     check = labbook.compare_plan_and_legend(PLAN4, legend, 1, 4)
     assert check.status == labbook.MATCH and check.differences == ()
     assert check.unmatched == ("Sample",)
-    assert check.rows == (("siRNA", "lower row 1 'siRNA'"),)
+    assert check.rows == (("siRNA", "lower row 1 “siRNA”"),)
     assert labbook.check_summary(check) == "Matches the legend."
     item = _item(labbook.legend_fill_preview(legend, PLAN4, 1, 4), "Sample")
     assert (item.target, item.checked) == (labbook.NEW_UPPER, False)
-    assert item.option(("lower", 1)).label == "Lower row 2 'Lane'"
+    assert item.option(("lower", 1)).label == "Lower row 2 “Lane”"
     no_samples = _plan(["siRNA"], [("", ["siCtrl"]), ("", ["siCtrl"]),
                                     ("", ["siKD"]), ("", ["siKD"])])
     check = labbook.compare_plan_and_legend(no_samples, legend, 1, 4)
@@ -226,22 +226,22 @@ def test_rows_compared_are_described():
                             lower_rows=[_row("siRNA", ["siCtrl", "siCtrl", "siKD", "siKD"])])
     assert labbook.describe_row(legend, ("upper", 0)) == "upper row 1 (unlabelled)"
     assert labbook.describe_row(legend, ("lower", 0), stored=True) == (
-        "lower row 1 'siRNA' (stored choice)")
+        "lower row 1 “siRNA” (stored choice)")
     check = labbook.compare_plan_and_legend(PLAN4, legend, 1, 4)
-    assert check.rows == (("siRNA", "lower row 1 'siRNA'"),)   # lane row is labelled
+    assert check.rows == (("siRNA", "lower row 1 “siRNA”"),)   # lane row is labelled
     stored = {"Sample": {"zone": "upper", "index": 0}}
     check = labbook.compare_plan_and_legend(PLAN4, legend, 1, 4, stored)
     assert check.status == labbook.MATCH
     assert labbook.compared_rows_text(check) == (
-        "Rows compared: siRNA: lower row 1 'siRNA'; "
+        "Rows compared: siRNA: lower row 1 “siRNA”; "
         "Sample: upper row 1 (unlabelled) (stored choice).")
     preview = labbook.legend_fill_preview(legend, PLAN4, 1, 4, stored)
     sample = _item(preview, "Sample")
     assert [o.label for o in sample.options] == [
-        "Upper row 1 (unlabelled) (stored choice)", "Lower row 1 'siRNA', lane row",
+        "Upper row 1 (unlabelled) (stored choice)", "Lower row 1 “siRNA”, lane row",
         "New row above the blots", "New row below the blots"]
     assert _item(preview, "siRNA").option(("lower", 0)).label == (
-        "Lower row 1 'siRNA', lane row")                       # only the stored line says so
+        "Lower row 1 “siRNA”, lane row")                       # only the stored line says so
     plan_preview = labbook.plan_fill_preview(PLAN4, legend, 1, 4, stored)
     assert _item(plan_preview, "Sample").options[0].label == (
         "Upper row 1 (unlabelled) (stored choice)")

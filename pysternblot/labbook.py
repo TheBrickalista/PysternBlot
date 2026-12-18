@@ -69,6 +69,7 @@ from .models import (
     ProbeRecord,
     Project,
 )
+from .panel_rows import render_rows
 
 ENTRY_ADDED = "lab_book_entry_added"
 ENTRY_REVISED = "lab_book_entry_revised"
@@ -563,7 +564,48 @@ def _link_report(project: Project, link: GelLink) -> dict[str, Any]:
             "missing_references": link_missing_references(project, link),
             "legend_check": check.status,
             "differences": [d.as_dict() for d in check.differences],
-            "legend_empty": check.legend_empty}
+            "legend_empty": check.legend_empty,
+            "compared_rows": _compared_rows(project, link)}
+
+
+def _compared_rows(project: Project, link: GelLink) -> dict[str, Any] | None:
+    """{category (and "Sample"): {zone, index, left, stored} or None} — the
+    legend row the check compares each with (assign_rows); None when the
+    gel is missing."""
+    gel = find_gel(project.lab_book, link.gel_id)
+    if gel is None:
+        return None
+    legend = project.panel.legend
+    assigned = assign_rows(gel, legend, link.legend_rows)
+    out: dict[str, Any] = {}
+    for key, pos in assigned.rows.items():
+        if pos is None:
+            out[key] = None
+            continue
+        row = getattr(legend, f"{pos[0]}_rows")[pos[1]]
+        out[key] = {"zone": pos[0], "index": pos[1], "left": (row.left or "").strip(),
+                    "stored": key in assigned.from_stored}
+    return out
+
+
+def _figure_rows_report(project: Project) -> list[dict[str, Any]]:
+    """One record per figure row (panel_rows.render_rows, stack order): its
+    effective gel link (a NIR channel without its own uses its blot's,
+    inherited: true), or None. A duplicate key gives None (the problems
+    list says so)."""
+    out = []
+    for number, (blot, ch) in enumerate(render_rows(project), start=1):
+        channel_index = ch.channel_index if ch is not None else None
+        try:
+            link, inherited = effective_gel_link(project, blot.id, channel_index)
+        except DuplicateKeyError:
+            link, inherited = None, False
+        out.append({"row": number, "blot_id": blot.id, "channel_index": channel_index,
+                    "gel_link": (None if link is None else
+                                 {"gel_id": link.gel_id, "first_lane": link.first_lane,
+                                  "last_lane": link.last_lane}),
+                    "inherited": inherited})
+    return out
 
 
 def lab_book_report(project: Project) -> dict[str, Any]:
@@ -601,6 +643,7 @@ def lab_book_report(project: Project) -> dict[str, Any]:
                   "sha256": gel_sha256(g)}
                  for g in lab_book.gels],
         "gel_links": [_link_report(project, link) for link in lab_book.gel_links],
+        "figure_rows": _figure_rows_report(project),
         "entries": {
             "versions": verification.n_versions,
             "notes": verification.n_notes,
@@ -1794,10 +1837,10 @@ def readable_rows(legend) -> list[RowPos]:
 
 def describe_row(legend, pos, *, stored: bool = False) -> str:
     """A legend row in words: "upper row 2 (unlabelled)", "lower row 1
-    'siRNA'"; " (stored choice)" when it comes from GelLink.legend_rows."""
+    “siRNA”"; " (stored choice)" when it comes from GelLink.legend_rows."""
     section, i = pos
     label = (getattr(legend, f"{section}_rows")[i].left or "").strip()
-    text = f"{section} row {i + 1} " + (f"'{label}'" if label else "(unlabelled)")
+    text = f"{section} row {i + 1} " + (f"“{label}”" if label else "(unlabelled)")
     return text + (" (stored choice)" if stored else "")
 
 

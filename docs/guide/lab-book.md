@@ -49,6 +49,10 @@ the first selected lane to the others in one step. For each lane:
 | **Ladder**, marker set | A ladder lane and its marker set. When every linked blot uses the same ladder marker set, it is chosen for you. |
 | **Note** | Short, e.g. *empty*, *omitted* |
 
+A lane's **Note** is included in the integrity report and the log, like
+the sample; for private remarks, use a [lab-book note](#lab-book-notes). Lane notes
+never appear on original-data pages, READMEs or journal instructions.
+
 If a ladder lane's marker set differs from the ladder or overlay ladder of a
 linked blot, a warning says so; nothing is changed on either side. The plan
 never changes the figure or the legend.
@@ -125,7 +129,7 @@ Other rows, such as titles, are ignored, and a labelled row is used only by
 its own name or by your pick. A category (or, when the plan names samples,
 Sample) without a row is listed as such and does not count as a difference.
 A second line names the row each category is compared with, for example
-"Rows compared: siRNA: lower row 1 'siRNA'; Sample: upper row 2
+"Rows compared: siRNA: lower row 1 “siRNA”; Sample: upper row 2
 (unlabelled)", with "(stored choice)" for a row you picked. If a row you
 picked is gone, the line adds "Stored row no longer matches for …, using
 defaults." When every legend cell compared is empty, the line reads
@@ -146,7 +150,7 @@ is disabled while no line is ticked.
 
 - **Fill legend from loading plan…**: **Write to** lists every legend row
   with one cell per lane ("Upper row 2 (unlabelled), lane row", "Lower row 1
-  'siRNA'"; "(stored choice)" for a row you picked), plus **New row above
+  “siRNA”"; "(stored choice)" for a row you picked), plus **New row above
   the blots** and **New row below the blots**. A category with no row
   starts on a new row above the blots, inserted just above the row that
   sets the lanes, so the figure's lanes do not change; an empty legend gets
@@ -173,6 +177,18 @@ the legend (or covers another number of lanes), the Legend tab shows
 cells are empty, "Legend not filled from the loading plan of Gel 1 (lanes
 3–8)") with a **Lab book ▸** button that opens the row.
 
+### On original-data pages
+
+A link also lets the Blot transparency and journal exports print the
+loading order under each linked row's membrane: the figure's lanes, or the
+gel lanes not in the figure marked X, or every lane of the gel (see
+[Lane labels on the pages](figure.md#lane-labels-on-the-pages)). A NIR
+channel without its own link uses its blot's. Lanes are named by their
+sample, else by their category values, then the protein (µg) and volume
+(µL) loaded; a ladder lane reads "ladder", a lane with nothing filled in
+"empty". The values come from the integrity report written with the export.
+Lane notes and Notes never appear on the pages.
+
 ## Antibodies & methods
 
 This page lists the project's own antibodies and method presets. They are
@@ -196,6 +212,7 @@ The **RRID** field is checked as you type: an antibody RRID looks like
 leave the field). Text that does not look like an RRID is kept as you typed it
 and outlined in red. The format is checked; nothing is looked up online.
 
+(lab-book-notes)=
 ## Notes
 
 Notes are what you would write on the film or in your notebook: "membrane

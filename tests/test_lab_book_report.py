@@ -75,7 +75,7 @@ def test_section_shape(tmp_path):
     assert section["sha256"] == labbook.lab_book_sha256(project.lab_book)
     assert set(section) == {"present", "schema_version", "sha256", "antibodies", "methods",
                             "probes", "gels", "gel_links", "entries", "attachments",
-                            "problems", "clock_note"}
+                            "problems", "clock_note", "figure_rows"}
     ab = section["antibodies"][0]
     assert (ab["catalog_number"], ab["rrid"], ab["rrid_status"]) == ("2118", "RRID:AB_561053", "valid")
     assert section["probes"][0]["primary_dilution"] == "1:1000"

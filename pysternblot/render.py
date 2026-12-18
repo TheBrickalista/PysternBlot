@@ -28,6 +28,7 @@ from .canvas import (
 from .models import BlotChannel, Canvas, Crop, DisplaySettings, MarkerBand, Project, LegendRow, LegendZone
 from .ui.crop_rect_item import CropRectItem
 from . import overlay_display
+from .panel_rows import render_rows
 from .legend_layout import (
     UNDERLINE_GAP_PX,
     UpperLegendLayout,
@@ -647,21 +648,8 @@ def build_panel_scene(project: Project, workspace_root: Path) -> QGraphicsScene:
 
 
 def _render_rows(project: Project) -> list[tuple]:
-    """(blot, channel|None) rows of the final figure, in stack order: only
-    included blots; NIR blots give one row per included channel (sorted by
-    channel_index), ECL blots one row (channel None)."""
-    order = list(getattr(project.panel.layout, "order", []))
-    blot_by_id = {b.id: b for b in project.panel.blots if b.included_in_final}
-    ordered_blots = [blot_by_id[i] for i in order if i in blot_by_id] or list(blot_by_id.values())
-    rows: list[tuple] = []
-    for blot in ordered_blots:
-        if blot.is_nir():
-            for ch in sorted(blot.channels, key=lambda c: c.channel_index):
-                if ch.included_in_final:
-                    rows.append((blot, ch))
-        else:
-            rows.append((blot, None))
-    return rows
+    """(blot, channel|None) rows of the final figure (panel_rows.render_rows)."""
+    return render_rows(project)
 
 
 def _load_row_pixmap(workspace_root: Path, blot, ch) -> QPixmap:

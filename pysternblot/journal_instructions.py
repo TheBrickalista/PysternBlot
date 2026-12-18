@@ -177,6 +177,11 @@ class OnPages:
     markers: str = "none"     # "all" | "some" | "none" rows with molecular-weight markers
     lane_labels: bool = False
     capture: str = "none"     # "all" | "some" | "none" rows with a capture line
+    # The lane-label choice of the export (loading_order.py): "none" (the
+    # figure legend only), "x_marks", "figure_lanes" or "all_lanes";
+    # loading_order_some: only some rows have a gel link.
+    loading_order: str = "none"
+    loading_order_some: bool = False
 
     def text(self) -> str:
         parts = ["figure reference and row", "the region used (red outline)"]
@@ -190,7 +195,17 @@ class OnPages:
             parts.append("capture method")
         elif self.capture == "some":
             parts.append("capture method (not on every row)")
+        if self.loading_order != "none":
+            part = _LOADING_ORDER_TEXT[self.loading_order]
+            parts.append(part + (" (not on every row)" if self.loading_order_some else ""))
         return "On these pages: " + ", ".join(parts) + "."
+
+
+_LOADING_ORDER_TEXT = {
+    "x_marks": "gel lanes not in the figure marked X",
+    "figure_lanes": "loading plan of the figure's lanes",
+    "all_lanes": "full loading order (figure lanes marked)",
+}
 
 
 def instructions_text(
@@ -267,6 +282,7 @@ class ReadmeRow:
     crop: str                   # the page's crop line
     capture: str | None         # the page's "Captured with" line
     files: tuple[WrittenFile, ...]
+    loading_order: str | None = None   # the page's loading-order line, when printed
 
 
 def readme_text(*, figure_reference: str | None, version: str, exported_utc: str,
@@ -283,6 +299,8 @@ def readme_text(*, figure_reference: str | None, version: str, exported_utc: str
                   f"  {r.crop}"]
         if r.capture:
             lines.append(f"  {r.capture}")
+        if r.loading_order:
+            lines.append(f"  {r.loading_order}")
         lines += [f"  {f.name} — {f.description} — SHA-256 {f.sha256}" for f in r.files]
     lines += ["", on_pages.text()]
     return "\n".join(lines) + "\n"

@@ -1,0 +1,195 @@
+{
+ "row_footer": [
+  [
+   [
+    "text",
+    "Source file: Chemi_16.tif (stored as original.tif)"
+   ],
+   [
+    "mono",
+    "SHA-256: 3c688963da0693525960318ffbf47097abb05dfcd01de1fbca25563db4cd2b18"
+   ],
+   [
+    "text",
+    "Crop (region cut): x=300, y=400, 400 × 150 px · Rotation: 0° · Levels: 500–30000, γ=1.2"
+   ],
+   [
+    "text",
+    "Crop-region saturation: none (max 513 of 65,535)"
+   ],
+   [
+    "text",
+    "Levels clipping: white 0 px (0.0 %), 0 solid; black 59,991 px (100.0 %), 58,869 solid; source at full scale 0, at zero 0"
+   ],
+   [
+    "warn",
+    "⚠ 100.0 % of the displayed crop (59,991 px) is pure black, including solid regions. Of these pixels, 0 were already at full scale and 0 at zero in the source. Some journals, such as Journal of Cell Science, do not accept high-contrast blot images."
+   ],
+   [
+    "warn",
+    "⚠ Nonlinear gamma adjustment applied (γ = 1.20). This is a permitted display adjustment but MUST be disclosed in the figure legend or Methods per journal image-integrity guidelines (e.g. Nature, JCB). Not suitable for densitometric quantification."
+   ]
+  ],
+  [
+   [
+    "text",
+    "Source file: rhoa 20260220_131003_Ch_Chemi.tif (stored as original.tif)"
+   ],
+   [
+    "mono",
+    "SHA-256: 95e663d6560a0532de0fd9be97e98fcc87db56eb0f5477083390a18b7e6ee106"
+   ],
+   [
+    "text",
+    "Crop (region cut): x=250, y=700, 400 × 150 px · Rotation: 7° (flipped horizontally) · Levels: 0–65535, γ=1"
+   ],
+   [
+    "text",
+    "Crop-region saturation: none (max 20,078 of 65,535)"
+   ],
+   [
+    "text",
+    "Levels clipping: white 0 px (0.0 %), 0 solid; black 0 px (0.0 %), 0 solid; source at full scale 0, at zero 0"
+   ]
+  ],
+  [
+   [
+    "text",
+    "Source file: 20260507-142651-[IRlong].tif (stored as original.tif)"
+   ],
+   [
+    "mono",
+    "SHA-256: 792082931d4af361c0431b06fffa79e29108d4927606e01e73af7a94aab018b0"
+   ],
+   [
+    "text",
+    "Crop (region cut): x=500, y=900, 400 × 150 px (fallback: blot crop) · Rotation: 0° · Levels: 0–65535, γ=1, inverted"
+   ],
+   [
+    "text",
+    "Crop-region saturation: none (max 4,019 of 65,535)"
+   ],
+   [
+    "text",
+    "Levels clipping: white 0 px (0.0 %), 0 solid; black 0 px (0.0 %), 0 solid; source at full scale 0, at zero 0"
+   ]
+  ]
+ ],
+ "cover": [
+  [
+   "h2",
+   "Figure reference: Fig. 2B"
+  ],
+  [
+   "text",
+   "Project: Test"
+  ],
+  [
+   "text",
+   "PysternBlot version: 1.5.0"
+  ],
+  [
+   "text",
+   "Exported (UTC): 2026-12-14T10:00:00+00:00"
+  ],
+  [
+   "text",
+   "Integrity report schema: pysternblot.integrity_report.v5"
+  ],
+  [
+   "text",
+   "Integrity report exported with this PDF: r.json"
+  ],
+  [
+   "mono",
+   "Integrity report JSON SHA-256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  [
+   "gap",
+   ""
+  ],
+  [
+   "text",
+   "Full, uncropped membranes of every blot row in the figure, with their molecular-weight markers and the region shown in the figure outlined in red. Every value on the following pages comes from the integrity report above."
+  ],
+  [
+   "gap",
+   ""
+  ],
+  [
+   "h3",
+   "Pages"
+  ],
+  [
+   "text",
+   "Page 2: row 1 of 3 · Membrane 1 · GAPDH"
+  ],
+  [
+   "text",
+   "Page 3: row 2 of 3 · blot_02 · RhoA"
+  ],
+  [
+   "text",
+   "Page 4: row 3 of 3 · Membrane 3 · Actin · ch0 · 785 nm"
+  ],
+  [
+   "gap",
+   ""
+  ],
+  [
+   "h3",
+   "Not in the figure (no page)"
+  ],
+  [
+   "text",
+   "Membrane 3 (blot_03) ch1 · 685 nm: not included in the final figure"
+  ],
+  [
+   "text",
+   "blot_04: not included in the final figure"
+  ],
+  [
+   "gap",
+   ""
+  ],
+  [
+   "h3",
+   "Warnings"
+  ],
+  [
+   "warn",
+   "No molecular-weight markers assigned: row(s) 2."
+  ]
+ ],
+ "on_pages": [
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers, lane labels, capture method.",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers, lane labels, capture method (not on every row).",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers, lane labels.",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers, capture method.",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers, capture method (not on every row).",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers.",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels, capture method.",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels, capture method (not on every row).",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), capture method.",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), capture method (not on every row).",
+  "On these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row).",
+  "On these pages: figure reference and row, the region used (red outline), lane labels, capture method.",
+  "On these pages: figure reference and row, the region used (red outline), lane labels, capture method (not on every row).",
+  "On these pages: figure reference and row, the region used (red outline), lane labels.",
+  "On these pages: figure reference and row, the region used (red outline), capture method.",
+  "On these pages: figure reference and row, the region used (red outline), capture method (not on every row).",
+  "On these pages: figure reference and row, the region used (red outline)."
+ ],
+ "readme": "Source data for Fig. 2B — western blot\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nFiles in this folder, by row of the figure (top to bottom):\n\nRow 1 of 3: western row 1\n  Assay: western blot · Protein: GAPDH · Antibody: anti-GAPDH · Modality: ECL\n  Source file as imported: Chemi_16.tif\n  Crop (region cut): x=300, y=400, 400 × 150 px · Rotation: 0° · Levels: 500–30000, γ=1.2\n  western.png — source file (not TIFF: exported as it was imported) — SHA-256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nRow 2 of 3: western row 2\n  Assay: western blot · Protein: GAPDH · Antibody: anti-GAPDH · Modality: ECL\n  Source file as imported: Chemi_16.tif\n  Crop (region cut): x=250, y=700, 400 × 150 px · Rotation: 7° (flipped horizontally) · Levels: 0–65535, γ=1\n  western.png — source file (not TIFF: exported as it was imported) — SHA-256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nRow 3 of 3: western row 3\n  Assay: western blot · Protein: GAPDH · Antibody: anti-GAPDH · Modality: ECL\n  Source file as imported: Chemi_16.tif\n  Crop (region cut): x=500, y=900, 400 × 150 px (fallback: blot crop) · Rotation: 0° · Levels: 0–65535, γ=1, inverted\n  western.png — source file (not TIFF: exported as it was imported) — SHA-256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n",
+ "instructions": {
+  "jcs": "Original data for Journal of Cell Science — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-12-14; check the journal's current author guidelines:\n  https://journals.biologists.com/jcs/pages/manuscript-prep\n\nWhat Journal of Cell Science asks for\n  Strongly recommended, not a requirement: one supplementary figure titled “Blot transparency”, a single PDF or TIFF with the full, uncropped blots (or a substantial portion) showing where the bands in the figures come from, with molecular-weight markers, referring back to the figures. It does not count towards the supplementary-figure limit.\n\nHow to assemble\n  Combine the pages of all panels into one PDF (or TIFF), in figure order, and upload it as the “Blot transparency” supplementary figure.\n  Journal of Cell Science wants one file for the whole manuscript: combine these pages with those of every other panel, in figure order.\n  Final file name: Figure 2 (title of the supplementary figure)\n  Upload as: Supplementary figure titled “Blot transparency”\n  Size limit: 50 MB for all supplementary data. This panel's file is 3.9 MB of Journal of Cell Science's 50 MB limit for all supplementary data.\n  When: Not stated on the page\n\nLabels Journal of Cell Science requires\n  - Molecular-weight markers\n  - The figure each blot belongs to\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - PysternBlot exports one panel at a time; it does not combine panels.\n",
+  "plos": "Original data for PLOS — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-10-25 and 2026-12-15; check the journal's current author guidelines:\n  https://journals.plos.org/globalpublichealth/s/figures (Archived copy dated 2026-10-25)\n  https://journals.plos.org/plosone/s/data-availability\n\nWhat PLOS asks for\n  One PDF named S1_raw_images with the original images of all blots and gels in the main and supplementary figures (or a deposit in a repository with a DOI). Each image labelled with loading order, sample identities, capture method, the figure panel it produced and molecular-weight markers; omitted lanes marked with an X; labels must not cover the data.\n\nHow to assemble\n  Combine the pages of all panels into one PDF named S1_raw_images, in figure order. If lanes shown on these pages were left out of the figure, mark them with an X. Add any labels the pages lack, without covering the data.\n  PLOS wants one file for the whole manuscript: combine these pages with those of every other panel, in figure order.\n  Final file name: Figure 2\n  Upload as: Supporting information file\n  Size limit: 20 MB for one file covering all figures. This panel's file is 3.9 MB of PLOS's 20 MB limit for one file covering all figures.\n  When: During review or before acceptance\n\nLabels PLOS requires\n  - Loading order\n  - Sample identities\n  - Capture method\n  - The figure panel each image produced\n  - Molecular-weight markers\n  - Omitted lanes marked with an X\n  - Labels must not cover the data\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - The capture method is printed on a page only when the source file carries acquisition metadata; otherwise add it.\n  - PysternBlot exports one panel at a time; it does not combine panels.\n",
+  "rup": "Original data for JCB, JEM and JHI — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-12-14 and 2026-12-15; check the journal's current author guidelines:\n  https://rupress.org/jcb/pages/submission-guidelines\n  https://rupress.org/jem/pages/submission-guidelines\n  https://rupress.org/jhi/pages/submission-guidelines\n\nWhat JCB, JEM and JHI asks for\n  One PDF per figure with the full, uncropped blots of that figure, named SourceDataF# for a main figure or SourceDataFS# for a supplementary figure (letters and numbers only), uploaded as “Figure Source Data”. Lanes labelled as in the figure, the cropped region boxed, molecular-weight standards labelled, aiming for at least 300 dpi.\n\nHow to assemble\n  Combine the pages of every panel of this figure into one PDF named Figure 2.pdf and upload it as “Figure Source Data”.\n  JCB, JEM and JHI wants one file per figure: combine these pages only with those of the other panels of the same figure.\n  Final file name: Figure 2\n  Upload as: Figure Source Data\n  Size limit: none stated.\n  When: With the revised manuscript\n\nLabels JCB, JEM and JHI requires\n  - Lanes labelled as in the figure\n  - Cropped region boxed\n  - Molecular-weight standards labelled\n  - Aim for at least 300 dpi (the page: ‘endeavor to retain a minimum resolution of 300 dpi’)\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - Each image is embedded at its own pixel size; check that it reaches 300 dpi at the size you place it.\n  - Source data must not be uploaded as supplemental figure files.\n  - PysternBlot exports one panel at a time; it does not combine panels.\n",
+  "nature": "Original data for Nature Portfolio — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-12-15; check the journal's current author guidelines:\n  https://www.nature.com/authors/policies/image.html\n  https://www.nature.com/natecolevol/submission-guidelines/aip-and-formatting\n  https://www.nature.com/ncomms/submit/how-to-submit\n  https://research-figure-guide.nature.com/figures/image-integrity\n\nWhat Nature Portfolio asks for\n  Raw images for each figure, in the order they appear in the figure and labelled, with contrast, exposure and dimensions matching the figure as closely as possible. The form varies by journal: e.g. Nature Ecology & Evolution asks for one PDF per figure noting the linked figure; Nature Communications for a source data file per figure or a zipped folder.\n\nHow to assemble\n  Check your journal's final-submission instructions, then combine the pages of every panel of each figure as they ask (e.g. one PDF per figure).\n  Nature Portfolio wants one file per figure: combine these pages only with those of the other panels of the same figure.\n  Final file name: Figure 2\n  Size limit: none stated.\n  When: With the final accepted version\n\nLabels Nature Portfolio requires\n  - Raw images in the order of the figure, labelled\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - Requirements differ between Nature Portfolio journals: check your journal's final-submission instructions.\n  - The nature.com pages cited may ask you to sign in before showing them.\n  - PysternBlot exports one panel at a time; it does not combine panels.\n",
+  "cellmet": "Original data for Cell Metabolism — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-12-15; check the journal's current author guidelines:\n  https://www.cell.com/pb-assets/journals/research/cell-metabolism/responsive/Instructions_on_compiling_Data_S1_files_for_Cell_Metabolism_papers-1647538073100.pdf\n\nWhat Cell Metabolism asks for\n  One PDF of the uncropped, high-resolution scans of all blots in the main and supplementary figures, zipped with an Excel file of the values behind the graphs, as “Data S1 - Source Data”. Suggested layout: the figure panel on the left, the original scan on the right, the region used boxed.\n\nHow to assemble\n  Combine the pages of all panels into one PDF, in figure order, zip it with your Excel file of graph values, and name the zip “Data S1 - Source Data”.\n  Cell Metabolism wants one file for the whole manuscript: combine these pages with those of every other panel, in figure order.\n  Final file name: Figure 2\n  Upload as: Data S1 - Source Data\n  Size limit: none stated.\n  When: With the final files\n\nLabels Cell Metabolism requires\n  - Region used boxed\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - Other Cell Press journals differ (e.g. Molecular Cell asks for a repository deposit): check your journal's instructions.\n  - PysternBlot does not make the Excel file of graph values.\n  - These pages show the uncropped membrane with the region boxed, not the figure panel beside it: for the suggested layout, place the panel next to each page.\n  - The cited instructions PDF blocks automated access; open it in a browser.\n  - PysternBlot exports one panel at a time; it does not combine panels.\n",
+  "elife": "Original data for eLife — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-12-15; check the journal's current author guidelines:\n  https://cdn.elifesciences.org/articles/99717/elife-99717-mdarchecklist1-v1.docx (MDAR checklist of one article; not the author guide)\n\nWhat eLife asks for\n  Per figure, a zipped folder with the original files of the full, raw, unedited gels or blots and the uncropped gels or blots with the relevant bands labelled, named “Figure N–Source Data 1” (or “Figure N–Figure Supplement M–Source Data 1”), each source data file under 100 MB.\n\nHow to assemble\n  Put the source files and the pages of every panel of this figure in one folder, zip it and name the zip “Figure 2”.\n  eLife wants one zipped folder per figure: put these files only with those of the other panels of the same figure.\n  Final file name: Figure 2\n  Upload as: Source data, one zip per figure\n  Size limit: 100 MB for each source data file. This panel's files are 3.9 MB of eLife's 100 MB limit for each source data file.\n  When: Not stated in the source\n\nLabels eLife requires\n  - Relevant bands labelled on the uncropped images\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - From eLife's MDAR checklist, not its author guide: check eLife's current author guidelines.\n  - PysternBlot exports one panel at a time; it does not combine panels.\n",
+  "jci": "Original data for JCI — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-12-15; check the journal's current author guidelines:\n  https://www.jci.org/kiosks/submission-revised\n\nWhat JCI asks for\n  One file, separate from other supplementary material, with the full, unedited blots and gels, each annotated (e.g. “Full unedited blot/gel for Figure 2B”) and with the bands used indicated. The page asks for a single PDF in one place and lists PDF, PPT or PPTX in another.\n\nHow to assemble\n  Combine the pages of all panels into one PDF, in figure order, and upload it as its own file, apart from other supplementary material.\n  JCI wants one file for the whole manuscript: combine these pages with those of every other panel, in figure order.\n  Final file name: Figure 2\n  Upload as: A separate file, apart from other supplementary material\n  Size limit: none stated.\n  When: With the revised manuscript; published if the paper is accepted\n\nLabels JCI requires\n  - Each image annotated, e.g. “Full unedited blot/gel for Figure 2B”\n  - The bands used indicated\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - Each page is headed with its figure reference (e.g. “Fig. 2B · row 1 of 3”); add the annotation wording the journal shows if you prefer it.\n  - JCI Insight is not covered by this source; check its instructions.\n  - PysternBlot exports one panel at a time; it does not combine panels.\n",
+  "embo": "Original data for EMBO Press — Fig. 2B\nMade by PysternBlot 1.5.0 on 2026-12-14T10:00:00+00:00.\nJournal requirements checked on 2026-12-15; check the journal's current author guidelines:\n  https://resource-cms.springernature.com/springer-cms/rest/v1/content/27825826/data/v1 (Source Data Submission Guidelines: FAQ, updated 3 April 2025)\n  https://www.embo.org/embo-press/ (the journals; all figures underpinned by published source data)\n\nWhat EMBO Press asks for\n  One .zip file per figure, labelled with the figure number, with one subfolder per figure panel; files labelled with the assay and the biological entity measured (e.g. “western actin”), with a README text file if needed. Imaging data in a common format that does not change the resolution or alter the image (TIFF recommended). For western blots, how each blot was cropped or otherwise edited for the figure, annotated with the molecular-weight ladder, lane names and protein names. Source data under 300 MB in total are uploaded with the revised manuscript; larger ones go to a public repository.\n\nHow to assemble\n  Put the panel folders of every panel of this figure into the figure folder “Figure 2”, zip it, name the zip “Figure 2.zip” and upload it with the revised manuscript as a “Figure Source Data File”.\n  EMBO Press wants one zipped folder per figure, with one subfolder per panel: this panel's files are in “Figure 2/2B”. Put the folders of the other panels of the same figure into “Figure 2” too, then zip “Figure 2”. This file and the files next to it are your records: they do not go into the zip.\n  Final file name: Figure 2\n  Upload as: Figure Source Data File (one .zip per figure)\n  Size limit: 300 MB for all source data files (total). This panel's files are 3.9 MB of EMBO Press's 300 MB limit for all source data files (total).\n  When: With the revised manuscript (final revision upload stage)\n\nLabels EMBO Press requires\n  - How the blot was cropped or otherwise edited for the figure\n  - Molecular-weight ladder\n  - Lane names\n  - Protein names\nOn these pages: figure reference and row, the region used (red outline), molecular-weight markers (not on every row), lane labels.\n\nFiles written for this panel\n  Fig2B_blot_transparency.pdf — Blot transparency PDF — SHA-256 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\nNotes\n  - Fill in the EMBO Press Source Data Checklist (https://www.embopress.org/pb-assets/embo-site/EMBOpress_Source_Data_Checklist.xlsx) and upload it as a “Related Manuscript File”: it must be submitted with the revised manuscript.\n  - Source data over 300 MB in total go to a public repository, ideally specific to the data type (microscopy: BioImage Archive, folders in the same hierarchy, not zipped); give its accession number in the Data availability section.\n  - Source data for ‘EV’ figures are encouraged, not mandatory.\n  - Replicates are encouraged: add a subfolder in the panel folder, with each file named as the data shown in the figure plus “replicate”. PysternBlot does not export replicates: add them by hand.\n  - Closely related panels may share one subfolder (e.g. “1E-F”).\n  - The FAQ names the upload type “Figure Source Data File” (FAQ 5) and also ‘related manuscript file’ (FAQ 15); PysternBlot follows FAQ 5.\n  - Life Science Alliance, also published by EMBO Press, has its own author guidelines and is not covered.\n  - PysternBlot exports one panel at a time; it does not combine panels.\n"
+ }
+}

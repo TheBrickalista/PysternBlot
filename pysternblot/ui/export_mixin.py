@@ -65,6 +65,8 @@ from ..journal_instructions import (
     size_note,
 )
 from ..journal_source_data import load_catalog
+from ..labbook import DuplicateKeyError, effective_gel_link
+from ..loading_order import FIGURE_LEGEND, on_pages_value, row_line
 from ..transparency import (
     capture_line,
     figure_reference_base,
@@ -1411,10 +1413,15 @@ class _ExportMixin:
             QMessageBox.information(self, "Blot transparency", problem)
             return
 
-        dialog = BlotTransparencyDialog(self, self.current_project.panel.figure_reference or "")
+        # The lane-label choice only when a figure row is linked to a gel;
+        # otherwise the dialog is called as in 1.5.0.
+        linked = self._figure_rows_linked()
+        dialog = BlotTransparencyDialog(self, self.current_project.panel.figure_reference or "",
+                                        **({"lane_labels": True} if linked else {}))
         if dialog.exec() != QDialog.Accepted:
             return
         figure_reference, folder, include_sources = dialog.values()
+        loading_order = dialog.loading_order() if linked else FIGURE_LEGEND
         if not folder or not Path(folder).is_dir():
             QMessageBox.information(self, "Blot transparency", f"Not a folder:\n{folder}")
             return
@@ -1439,20 +1446,38 @@ class _ExportMixin:
             if answer != QMessageBox.Yes:
                 return
 
-        self._run_blot_transparency_export(figure_reference, folder, include_sources)
+        self._run_blot_transparency_export(figure_reference, folder, include_sources,
+                                           loading_order=loading_order)
+
+    def _figure_rows_linked(self) -> bool:
+        """Whether a figure row has a gel link (its own or its blot's): the
+        export dialogs then offer the lane-label choice."""
+        project = self.current_project
+        for blot, ch in _render_rows(project):
+            try:
+                link, _inherited = effective_gel_link(
+                    project, blot.id, ch.channel_index if ch is not None else None)
+            except DuplicateKeyError:
+                continue
+            if link is not None:
+                return True
+        return False
 
     def _run_blot_transparency_export(self, figure_reference: str, folder,
                                       include_sources: bool, *, announce: bool = True,
                                       base: str | None = None,
                                       error_title: str = "Blot transparency export error",
+                                      loading_order: str = FIGURE_LEGEND,
                                       ) -> dict | None:
         """Figure reference (logged if changed), then the integrity report
         (JSON + HTML), then the PDF citing the JSON's SHA-256, then the
         source files if asked: each file logged with its hash
         (export_generated / source_asset_exported), then a save. Returns
         {"pdf", "json", "html", "sources", "pdf_sha256", "json_sha256",
-        "html_sha256", "pages", "report", "exported_utc"}, or None after saying why it
-        stopped. announce=False: no message when it succeeds (the journal
+        "html_sha256", "pages", "report", "exported_utc", "loading_order"}, or None
+        after saying why it stopped. loading_order: the lane-label choice
+        (loading_order.CHOICES), on the pages and in each file's log entry
+        ("lane_labels"). announce=False: no message when it succeeds (the journal
         export says what it wrote once, at its end); `base` names the files
         (see _blot_transparency_paths)."""
         project = self.current_project
@@ -1468,20 +1493,24 @@ class _ExportMixin:
             report = build_integrity_report(project, self.workspace, project_json_path=project_json_path)
             write_integrity_json(report, paths["json"])
             write_integrity_html(report, paths["html"])
+            lane_labels = {"lane_labels": loading_order}
             json_sha = self._log_export(str(paths["json"]), fmt="integrity_report_json",
-                                        field="blot_transparency_report", target_id=pid)
+                                        field="blot_transparency_report", target_id=pid,
+                                        extra=lane_labels)
             html_sha = self._log_export(str(paths["html"]), fmt="integrity_report_html",
-                                        field="blot_transparency_report", target_id=pid)
+                                        field="blot_transparency_report", target_id=pid,
+                                        extra=lane_labels)
 
             step = "PDF"
             exported_utc = datetime.now(UTC).replace(microsecond=0).isoformat()
             pages = write_blot_transparency_pdf(
                 paths["pdf"], project=project, workspace=self.workspace, report=report,
                 report_json_name=paths["json"].name, report_json_sha256=json_sha,
-                exported_utc=exported_utc,
+                exported_utc=exported_utc, loading_order=loading_order,
             )
             pdf_sha = self._log_export(str(paths["pdf"]), fmt="blot_transparency_pdf",
-                                       field="blot_transparency_pdf", target_id=pid)
+                                       field="blot_transparency_pdf", target_id=pid,
+                                       extra=lane_labels)
 
             sources = []
             if include_sources:
@@ -1501,7 +1530,7 @@ class _ExportMixin:
         result = {"pdf": paths["pdf"], "json": paths["json"], "html": paths["html"],
                   "sources": sources, "pdf_sha256": pdf_sha, "json_sha256": json_sha,
                   "html_sha256": html_sha, "pages": pages, "report": report,
-                  "exported_utc": exported_utc}
+                  "exported_utc": exported_utc, "loading_order": loading_order}
         if not announce:
             return result
         listed = "\n".join(str(p) for p in (paths["pdf"], paths["json"], paths["html"]))
@@ -1532,11 +1561,14 @@ class _ExportMixin:
             QMessageBox.information(self, title, problem)
             return
 
+        linked = self._figure_rows_linked()
         dialog = BlotTransparencyDialog(
-            self, self.current_project.panel.figure_reference or "", profile=profile)
+            self, self.current_project.panel.figure_reference or "", profile=profile,
+            **({"lane_labels": True} if linked else {}))
         if dialog.exec() != QDialog.Accepted:
             return
         figure_reference, folder, include_sources = dialog.values()
+        loading_order = dialog.loading_order() if linked else FIGURE_LEGEND
         final_name = dialog.final_name()
         include_sources = include_sources or profile.requires_sources
         if not folder or not Path(folder).is_dir():
@@ -1588,11 +1620,13 @@ class _ExportMixin:
                 return
 
         self._run_original_data_export(profile, figure_reference, final_name, folder,
-                                       include_sources, base, panel_dir=panel_dir)
+                                       include_sources, base, panel_dir=panel_dir,
+                                       loading_order=loading_order)
 
     def _run_original_data_export(self, profile, figure_reference: str,
                                   final_name: str | None, folder, include_sources: bool,
-                                  base: str, panel_dir: Path | None = None) -> dict | None:
+                                  base: str, panel_dir: Path | None = None,
+                                  loading_order: str = FIGURE_LEGEND) -> dict | None:
         """The transparency export (no message of its own), then the row
         pages and the instructions, each file logged; then a save and one
         message. With panel_dir (a journal that wants one subfolder per
@@ -1602,7 +1636,7 @@ class _ExportMixin:
         error_title = "Original data export error"
         done = self._run_blot_transparency_export(
             figure_reference, folder, include_sources and panel_dir is None,
-            announce=False, base=base, error_title=error_title)
+            announce=False, base=base, error_title=error_title, loading_order=loading_order)
         if done is None:
             return None
         project = self.current_project
@@ -1627,7 +1661,8 @@ class _ExportMixin:
             instructions.write_text(instructions_text(
                 profile, figure_reference=figure_reference or None, final_name=final_name,
                 version=__version__, exported_utc=done["exported_utc"], files=files,
-                size_bytes=size_bytes, on_pages=self._journal_on_pages(report),
+                size_bytes=size_bytes,
+                on_pages=self._journal_on_pages(report, loading_order),
                 panel_folder=panel_dir.name if panel_dir is not None else None,
             ), encoding="utf-8")
             self._log_export(
@@ -1635,7 +1670,8 @@ class _ExportMixin:
                 field="journal_assembly_instructions", target_id=pid,
                 extra={"journal_profile": profile.id,
                        "profile_checked": (profile.checked.isoformat()
-                                           if profile.sources else None)})
+                                           if profile.sources else None),
+                       "lane_labels": loading_order})
         except Exception as e:  # noqa: BLE001 - say where it stopped, keep the log
             self._save_project()        # keep what was written and logged
             QApplication.restoreOverrideCursor()
@@ -1669,10 +1705,10 @@ class _ExportMixin:
         row_pages = write_row_pages(
             folder, base, project=project, workspace=self.workspace, report=done["report"],
             report_json_name=done["json"].name, report_json_sha256=done["json_sha256"],
-            exported_utc=done["exported_utc"])
+            exported_utc=done["exported_utc"], loading_order=done["loading_order"])
         for page in row_pages:
             for path, kind in ((page.pdf, "pdf"), (page.svg, "svg")):
-                sha = self._log_row_page(page.row, path, kind, profile)
+                sha = self._log_row_page(page.row, path, kind, profile, done["loading_order"])
                 files.append(WrittenFile(
                     path.name, f"page, row {page.row.number} ({kind.upper()})", sha))
         if done["sources"]:          # one per figure row, in row order
@@ -1685,7 +1721,8 @@ class _ExportMixin:
             size_bytes += sum(os.path.getsize(p) for p in done["sources"])
         return size_bytes
 
-    def _log_row_page(self, row, path: Path, kind: str, profile) -> str:
+    def _log_row_page(self, row, path: Path, kind: str, profile,
+                      loading_order: str = FIGURE_LEGEND) -> str:
         ch = row.channel
         return self._log_export(
             str(path), fmt=f"blot_transparency_page_{kind}",
@@ -1693,7 +1730,7 @@ class _ExportMixin:
             asset_sha256=ch.asset_sha256 if ch is not None else row.blot.asset_sha256,
             extra={"row": row.number,
                    "channel_index": ch.channel_index if ch is not None else None,
-                   "journal_profile": profile.id})
+                   "journal_profile": profile.id, "lane_labels": loading_order})
 
     def _write_panel_folder(self, profile, panel_dir: Path, folder: Path, done: dict,
                             files: list, state: dict) -> int:
@@ -1715,9 +1752,11 @@ class _ExportMixin:
             panel_dir, "", project=project, workspace=self.workspace, report=report,
             report_json_name=done["json"].name, report_json_sha256=done["json_sha256"],
             exported_utc=done["exported_utc"],
-            stems=[p["pdf"].stem for p in paths], svg=False, tiff=True)
-        page_sha = [(self._log_row_page(pg.row, pg.pdf, "pdf", profile),
-                     self._log_row_page(pg.row, pg.tiff, "tiff", profile)) for pg in row_pages]
+            stems=[p["pdf"].stem for p in paths], svg=False, tiff=True,
+            loading_order=done["loading_order"])
+        page_sha = [(self._log_row_page(pg.row, pg.pdf, "pdf", profile, done["loading_order"]),
+                     self._log_row_page(pg.row, pg.tiff, "tiff", profile, done["loading_order"]))
+                    for pg in row_pages]
 
         state["step"] = "source files"
         rows = _render_rows(project)
@@ -1746,7 +1785,8 @@ class _ExportMixin:
                 source_name=Path(original).name if original else "not recorded",
                 crop=next(t for _s, t in row_footer(row) if t.startswith("Crop")),
                 capture=capture_line(row.record["source_image"]),
-                files=row_files))
+                files=row_files,
+                loading_order=row_line(done["loading_order"], row.gel_link, row.gel)))
             n = row.number
             src_what = f"source file, row {n}" + ("" if is_tiff(source) else f" ({NOT_TIFF_TEXT})")
             files += [WrittenFile(rel(p["source"]), src_what, sha),
@@ -1757,17 +1797,19 @@ class _ExportMixin:
         readme.write_text(readme_text(
             figure_reference=report["panel"].get("figure_reference"), version=__version__,
             exported_utc=done["exported_utc"], rows=readme_rows,
-            on_pages=self._journal_on_pages(report)), encoding="utf-8")
+            on_pages=self._journal_on_pages(report, done["loading_order"])), encoding="utf-8")
         readme_sha = self._log_export(
             str(readme), fmt="source_data_readme_txt", field="journal_panel_readme",
-            target_id=project.project.id, extra={"journal_profile": profile.id})
+            target_id=project.project.id,
+            extra={"journal_profile": profile.id, "lane_labels": done["loading_order"]})
         files.append(WrittenFile(rel(readme), "README for the journal", readme_sha))
         written.append(readme)
         return sum(os.path.getsize(p) for p in written)
 
-    def _journal_on_pages(self, report: dict) -> OnPages:
+    def _journal_on_pages(self, report: dict, loading_order: str = FIGURE_LEGEND) -> OnPages:
         """What the row pages carry: markers and capture lines on all, some
-        or none of the rows, and whether the lane labels are drawn."""
+        or none of the rows, whether the lane labels are drawn, and the
+        loading order (for the rows with a gel link)."""
         project = self.current_project
         rows = figure_rows(project, report)
 
@@ -1778,8 +1820,10 @@ class _ExportMixin:
 
         markers = [bool(list(_figure_marker_bands(project, r.blot, r.channel))) for r in rows]
         captured = [capture_line(r.record["source_image"]) is not None for r in rows]
+        order, some = on_pages_value(
+            loading_order, [row_line(loading_order, r.gel_link, r.gel) is not None for r in rows])
         return OnPages(markers=share(markers), lane_labels=legend_has_rows(project),
-                       capture=share(captured))
+                       capture=share(captured), loading_order=order, loading_order_some=some)
 
     def _draw_legend_zone_markers(self, scene, blot, lz, image_x: float, image_w: float, y_img: float, ey: float) -> int:
         """Draws MW marker ticks/labels for the legend-zone export, reusing the same

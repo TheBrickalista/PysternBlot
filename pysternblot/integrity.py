@@ -1204,9 +1204,13 @@ def _lab_book_html(lab_book: dict[str, Any]) -> str:
     if links:
         out.append("<h3>Gels of the blots and channels</h3>")
         out.append(_lb_table(
-            ["Blot", "Channel", "Gel", "Lanes in the figure", "References"],
+            ["Blot", "Channel", "Gel", "Lanes in the figure", "References",
+             "Legend check", "Differences (gel lane / legend lane: plan → legend)"],
             [[link.get("blot_id"), link.get("channel_index"), link.get("gel_id"),
-              f"{link.get('first_lane')}–{link.get('last_lane')}", _lb_missing(link)]
+              f"{link.get('first_lane')}–{link.get('last_lane')}", _lb_missing(link),
+              (f"{link.get('legend_check')} (legend empty)" if link.get("legend_empty")
+               else link.get("legend_check")),
+              _lb_differences(link.get("differences"))]
              for link in links]))
 
     entries = lab_book.get("entries") or {}
@@ -1233,6 +1237,14 @@ def _lab_book_html(lab_book: dict[str, Any]) -> str:
             [[m.get("entry_id"), m.get("version"), m.get("logged_sha256"), "missing"]
              for m in missing]))
     return "\n".join(out) + "\n"
+
+
+def _lb_differences(differences) -> str:
+    """A gel link's plan-vs-legend differences as one cell (escaped by
+    _lb_table): "3 / 2 siRNA: siKD → X; …"."""
+    return "; ".join(
+        f"{d.get('lane')} / {d.get('legend_lane')} {d.get('category')}: "
+        f"{d.get('plan')} → {d.get('legend')}" for d in (differences or []))
 
 
 def write_integrity_html(report: dict[str, Any], path: str | Path) -> Path:

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QMessageBox
 
+from .. import labbook
 from ..migrations import ProjectFormatTooNewError
 from ..storage import ProjectReadOnlyError
 from .lab_book_tab import LabBookTab
@@ -38,6 +39,7 @@ class _LabBookMixin:
         if tab is not None:
             tab.bind(self.current_project, self)
             tab.set_read_only(self._is_read_only())
+        self._refresh_legend_plan_warning()
 
     def _refresh_lab_book_if_bound(self) -> None:
         tab = getattr(self, "lab_book_tab", None)
@@ -69,6 +71,32 @@ class _LabBookMixin:
             return
         if self.tabs.widget(index) is getattr(self, "lab_book_tab", None):
             self._refresh_lab_book_if_bound()
+        if self.tabs.widget(index) is getattr(self, "legend_tab", None):
+            self._refresh_legend_plan_warning()
+
+    # ------------------------------------------------------------------
+    # Plan <-> legend
+    # ------------------------------------------------------------------
+    def _refresh_legend_plan_warning(self) -> None:
+        """The Legend tab's strip: shown only when a linked row's plan
+        differs from the legend or covers another lane count."""
+        legend_tab = getattr(self, "legend_tab", None)
+        if legend_tab is None:
+            return
+        project = self.current_project
+        warning = labbook.legend_plan_warning(project) if project is not None else None
+        self._legend_plan_link = warning[1] if warning else None
+        legend_tab.set_plan_warning(warning[0] if warning else None)
+
+    def _on_legend_plan_warning_clicked(self) -> None:
+        """"Lab book ▸": Blots & channels, on the row the warning names."""
+        link = getattr(self, "_legend_plan_link", None)
+        tab = getattr(self, "lab_book_tab", None)
+        if tab is None:
+            return
+        self.tabs.setCurrentWidget(tab)
+        if link is not None:
+            tab.show_link_row(link.blot_id, link.channel_index)
 
     # ------------------------------------------------------------------
     # Host interface of LabBookTab
@@ -93,7 +121,21 @@ class _LabBookMixin:
         except (ProjectReadOnlyError, ProjectFormatTooNewError) as e:
             QMessageBox.warning(self, "Project not saved", str(e))
             return False
+        self._refresh_legend_plan_warning()
         return True
+
+    def lab_book_flush_pending(self) -> None:
+        """Before a fill: commit a pending gesture, so its entry comes first."""
+        self._flush_gesture()
+
+    def lab_book_legend_replaced(self) -> None:
+        """After a legend fill, saved or rolled back: the Legend tab shows
+        panel.legend as it now is (reload_from_project also resets its
+        baseline, so the fill is not logged again as legend edits), the
+        figure follows, and so does the plan warning."""
+        self.legend_tab.reload_from_project()
+        self._refresh_final_only(fit=True)
+        self._refresh_legend_plan_warning()
 
     def lab_book_legend_suggestions(self) -> list[str]:
         """The Legend tab's menu list (lane values and category names)."""

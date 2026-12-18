@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 from typing import ClassVar, List, Optional, Dict, Literal, Any, Union
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer, model_validator
 
 # On-disk format of project.json (ProjectMeta.format_version). A project
 # without the field predates versioning and is format 0. Bump this, and add
@@ -521,14 +521,34 @@ class GelPlan(_Model):
     lanes: list[GelLane] = Field(default_factory=list)
 
 
+class LegendRowRef(_Model):
+    """A legend row by position: panel.legend.<zone>_rows[index]."""
+    zone: Literal["upper", "lower"]
+    index: int
+
+
 class GelLink(_Model):
     """A blot (channel_index None) or NIR channel comes from gel_id, and its
-    figure crop shows gel lanes first_lane..last_lane (1-based, inclusive)."""
+    figure crop shows gel lanes first_lane..last_lane (1-based, inclusive).
+
+    legend_rows: the legend row a plan category was filled to or from when
+    the user picked another row than the default (labbook: label match,
+    else the lane-reference row); the check then compares that row. Left
+    out of every dump while empty, so links without it serialize exactly as
+    before."""
     blot_id: str
     channel_index: int | None = None
     gel_id: str
     first_lane: int
     last_lane: int
+    legend_rows: dict[str, LegendRowRef] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_legend_rows(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("legend_rows"):
+            data.pop("legend_rows", None)
+        return data
 
 
 class EntryLink(_Model):

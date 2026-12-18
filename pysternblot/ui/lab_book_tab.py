@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
 
 from .. import labbook
 from ..labbook import ANTIBODY, METHOD
+from .lab_book_fill import FillDialog
 from .lab_book_forms import (
     PROBE_PICKERS,
     ProbeForm,
@@ -84,16 +85,23 @@ def probe_rows(project) -> list[dict[str, Any]]:
     number, else 0; "gel_conflict" likewise for gel links."""
     rows = []
     present = set()
-    for blot in project.panel.blots:
+    names = [(b.is_nir(), blot_label(b)) for b in project.panel.blots]
+    for number, blot in enumerate(project.panel.blots, 1):
+        # Blots of one kind (ECL, or NIR) sharing a display name are numbered
+        # by panel place: "Blot 2 · Protein", "Blot 3 · Protein · ch0". An
+        # ECL and a NIR blot of one name already differ ("· ch0").
+        shared = names.count((blot.is_nir(), blot_label(blot))) > 1
+        prefix = f"Blot {number} · " if shared else ""
         if blot.is_nir():
             for ch in blot.channels:
                 rows.append({"blot_id": blot.id, "channel_index": ch.channel_index,
-                             "label": channel_label(blot, ch), "missing": False,
+                             "label": prefix + channel_label(blot, ch), "missing": False,
                              "in_figure": blot.included_in_final and ch.included_in_final,
                              "asset": ch.asset_sha256})
                 present.add((blot.id, ch.channel_index))
         else:
-            rows.append({"blot_id": blot.id, "channel_index": None, "label": blot_label(blot),
+            rows.append({"blot_id": blot.id, "channel_index": None,
+                         "label": prefix + blot_label(blot),
                          "missing": False, "in_figure": blot.included_in_final,
                          "asset": blot.asset_sha256})
             present.add((blot.id, None))
@@ -204,7 +212,7 @@ class LabBookTab(QWidget):
     # Building
     # ------------------------------------------------------------------
     def _build_probe_page(self) -> QWidget:
-        page = QWidget()
+        page = self.probe_page = QWidget()
         layout = QHBoxLayout(page)
         splitter = QSplitter(Qt.Horizontal)
         layout.addWidget(splitter)
@@ -229,6 +237,8 @@ class LabBookTab(QWidget):
         self.gel_box = GelLinkBox()
         self.gel_box.link_requested.connect(self._on_gel_link)
         self.gel_box.resolve_requested.connect(self._resolve_gel_conflict)
+        self.gel_box.fill_legend_requested.connect(lambda: self._fill(legend=True))
+        self.gel_box.fill_plan_requested.connect(lambda: self._fill(legend=False))
         rl.addWidget(self.gel_box)
         self.probe_form = ProbeForm()
         self.probe_form.field_committed.connect(self._on_probe_field)
@@ -476,6 +486,74 @@ class LabBookTab(QWidget):
             return
         self._show_gel_link(row)
         self.gels_page.reload()
+
+    def show_link_row(self, blot_id: str, channel_index: int | None) -> None:
+        """Open Blots & channels on this blot or channel (the Legend tab's
+        "Lab book ▸")."""
+        self.pages.setCurrentWidget(self.probe_page)
+        for i, row in enumerate(getattr(self, "_probe_rows", [])):
+            if (row["blot_id"], row["channel_index"]) == (blot_id, channel_index):
+                self.probe_list.setCurrentRow(i)
+                return
+
+    def _fill(self, *, legend: bool) -> None:
+        """Fill the legend from the selected row's plan (legend=True) or the
+        plan from the legend: previewed, the ticked rows applied as one logged
+        entry, then saved; a failed save rolls back the plan and the legend.
+        Never automatic."""
+        row = self._current_probe_row()
+        link, _inherited = self.gel_box.link()
+        project = self._project
+        gel = labbook.find_gel(project.lab_book, link.gel_id) if link is not None else None
+        if row is None or gel is None or not self._may_edit():
+            return
+        first, last = link.first_lane, link.last_lane
+        name = gel.name or gel.id
+        stored = link.legend_rows
+        if legend:
+            preview = labbook.legend_fill_preview(project.panel.legend, gel, first, last, stored)
+            others = labbook.links_differing_with(
+                project, labbook.fill_legend_from_plan(project.panel.legend, gel, first, last,
+                                                       preview.defaults(), stored), link)
+            keys = self.run_fill_dialog(
+                "Fill legend from loading plan",
+                f"Copy {name}, lanes {first}–{last}, into the figure's legend. Lines not "
+                "ticked stay as they are; left labels are never changed; the legend stays "
+                "editable afterwards.",
+                preview, others)
+        else:
+            preview = labbook.plan_fill_preview(gel, project.panel.legend, first, last, stored)
+            keys = self.run_fill_dialog(
+                "Fill loading plan from legend",
+                f"Copy the figure's legend into {name}, lanes {first}–{last}. Lines not "
+                "ticked, and the other lanes, stay as they are.",
+                preview, [], reading=True)
+        if not keys:
+            return
+        flush = getattr(self._host, "lab_book_flush_pending", None)
+        if flush is not None:
+            flush()                      # a pending gesture's entry comes first
+        snap = labbook.snapshot(project, legend=legend)
+        fill = labbook.fill_legend if legend else labbook.fill_plan
+        try:
+            changed = fill(project, link, keys, timestamp_utc=_now())
+        except (ValueError, KeyError) as e:
+            labbook.roll_back(project, snap)
+            QMessageBox.information(self, "Lab book", str(e))
+            return
+        if changed:
+            self._commit(snap)
+            replaced = getattr(self._host, "lab_book_legend_replaced", None)
+            if legend and replaced is not None:
+                replaced()               # Legend tab and figure, saved or rolled back
+        self._show_gel_link(row)
+        self.gels_page.reload()
+
+    def run_fill_dialog(self, title: str, intro: str, preview, others, *,
+                        reading: bool = False) -> dict | None:
+        """{key: row} of the ticked lines, or None (Cancel)."""
+        dialog = FillDialog(title, intro, preview, others, self, reading=reading)
+        return dialog.selected() if dialog.exec() == FillDialog.Accepted else None
 
     def _resolve_gel_conflict(self) -> None:
         """Remove one of a row's duplicate gel links, chosen by the user."""

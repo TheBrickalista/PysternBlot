@@ -56,7 +56,9 @@ never changes the figure or the legend.
 ## Blots & channels
 
 The list on the left has one row per ECL blot and one per NIR channel, in the
-order of the panel; rows not in the figure say so. Select a row to describe it:
+order of the panel; rows not in the figure say so. Blots with the same name
+of one kind (ECL, or NIR) are numbered by their place in the panel ("Blot 1 · Protein",
+"Blot 2 · Protein", "Blot 3 · Protein · ch0"). Select a row to describe it:
 
 | Field | What to enter |
 |---|---|
@@ -102,6 +104,74 @@ not choose between them: the row cannot be edited, and the panel lists what
 each record says. Click **Remove a record…** and choose the one to remove;
 the removal is recorded in the log. The integrity report lists the conflict
 until it is resolved.
+
+### Plan and legend
+
+Under the link, a line compares the plan with the Legend tab for the linked
+lanes: **Matches the legend**, **Differs from the legend in lanes 3, 5
+(siRNA)**, or, when the range covers another number of lanes than the
+legend, **The figure shows 8 lanes, the range covers 7**. Each category of
+the plan (and **Sample**, the lanes' samples) is compared with one legend
+row:
+
+1. the row you picked in an earlier fill, while it is still there and has
+   one cell per lane;
+2. else the row of the same name (spaces and capitals in the name do not
+   matter);
+3. else, for the first category still without a row, the row that sets the
+   figure's lanes, if it has no left label and no other category uses it.
+
+Other rows, such as titles, are ignored, and a labelled row is used only by
+its own name or by your pick. A category (or, when the plan names samples,
+Sample) without a row is listed as such and does not count as a difference.
+A second line names the row each category is compared with, for example
+"Rows compared: siRNA: lower row 1 'siRNA'; Sample: upper row 2
+(unlabelled)", with "(stored choice)" for a row you picked. If a row you
+picked is gone, the line adds "Stored row no longer matches for …, using
+defaults." When every legend cell compared is empty, the line reads
+"Legend empty in lanes 3–8 (Sample): fill it from the loading plan?"
+instead. **Show differences** repeats the rows compared and lists the
+differences, lane by lane.
+
+Lanes are matched from the left: legend lane 1 is the range's first gel
+lane, legend lane 2 the next, and so on, for as many lanes as both have.
+When the counts differ, the lanes beyond that are neither compared nor
+changed by a fill, and the preview says so in amber.
+
+Two buttons copy one way or the other. Neither runs by itself, and each
+shows a preview first: per category a checkbox, the row it uses, and old →
+new for that row. The row starts as the one the comparison uses; you can
+pick another. Two categories cannot use the same row (OK says which). OK
+is disabled while no line is ticked.
+
+- **Fill legend from loading plan…**: **Write to** lists every legend row
+  with one cell per lane ("Upper row 2 (unlabelled), lane row", "Lower row 1
+  'siRNA'"; "(stored choice)" for a row you picked), plus **New row above
+  the blots** and **New row below the blots**. A category with no row
+  starts on a new row above the blots, inserted just above the row that
+  sets the lanes, so the figure's lanes do not change; an empty legend gets
+  rows above the blots. A new row below the blots in a legend with rows
+  above only would move the lanes to it, which the preview says in amber.
+  Left labels are never changed (they print in the figure); a new row is
+  named after its category. A row whose cells are grouped over several
+  lanes is offered unticked: filling gives it one cell per lane. **Sample**
+  is ticked when it is the only line, or when it writes the unlabelled row
+  that sets the lanes, and unticked when a category is ticked. The preview also lists the other linked blots that
+  would then differ from their own plan. The figure updates at once, and
+  the legend stays editable.
+- **Fill loading plan from legend…**: **Read from** lists the same legend
+  rows; it writes the plan's lanes for the range only. Legend rows the plan
+  does not have are offered, unticked, as new categories.
+
+When you pick a row other than the one the comparison would use, the
+choice is kept with the gel link, so later comparisons follow it. Each fill
+is one entry in the operation log, plus one for a kept choice, saved
+together. In read-only mode both buttons
+are disabled, and the comparison is still shown. When the plan differs from
+the legend (or covers another number of lanes), the Legend tab shows
+"Differs from the loading plan of Gel 1 (lanes 2–9)" (or, when the legend
+cells are empty, "Legend not filled from the loading plan of Gel 1 (lanes
+3–8)") with a **Lab book ▸** button that opens the row.
 
 ## Antibodies & methods
 

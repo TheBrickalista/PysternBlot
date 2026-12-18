@@ -42,7 +42,7 @@ import re
 import secrets
 import uuid
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import BaseModel
@@ -58,6 +58,9 @@ from .models import (
     GelPlan,
     LabBook,
     LabLibrary,
+    LegendRow,
+    LegendRowRef,
+    LegendSettings,
     LibraryOrigin,
     MethodPreset,
     NotebookEntry,
@@ -149,24 +152,30 @@ def ensure_lab_book(project: Project, timestamp_utc: str) -> LabBook:
 
 @dataclass(frozen=True)
 class Snapshot:
-    """The lab book and the log length before a change (snapshot())."""
+    """The lab book and the log length before a change (snapshot()), and
+    the figure's legend when the change writes it (a legend fill)."""
     lab_book: LabBook | None
     log_length: int
+    legend: LegendSettings | None = None
 
 
-def snapshot(project: Project) -> Snapshot:
+def snapshot(project: Project, *, legend: bool = False) -> Snapshot:
     """Taken before a lab-book change, so roll_back() can undo it if the
     save that follows fails (the edit lock was lost): the screen then shows
-    what is on disk, never a change as recorded when it is not."""
+    what is on disk, never a change as recorded when it is not. legend:
+    keep panel.legend too (the change writes it)."""
     lab_book = project.lab_book.model_copy(deep=True) if project.lab_book is not None else None
-    return Snapshot(lab_book=lab_book, log_length=len(project.operation_log))
+    kept = project.panel.legend.model_copy(deep=True) if legend else None
+    return Snapshot(lab_book=lab_book, log_length=len(project.operation_log), legend=kept)
 
 
 def roll_back(project: Project, snap: Snapshot) -> None:
     """Undo, in memory only, a change that was never saved: the lab book as
-    it was and the log entries appended since, which were never written
-    either. Nothing on disk changes."""
+    it was (and the legend, when kept) and the log entries appended since,
+    which were never written either. Nothing on disk changes."""
     project.lab_book = snap.lab_book
+    if snap.legend is not None:
+        project.panel.legend = snap.legend
     del project.operation_log[snap.log_length:]
 
 
@@ -545,6 +554,17 @@ def _entry_links(project: Project, links) -> list[dict[str, Any]]:
              "missing": entry_link_missing(project, link)} for link in links]
 
 
+def _link_report(project: Project, link: GelLink) -> dict[str, Any]:
+    """A gel link in the report, with its plan-vs-legend check as of now
+    (check_plan_vs_legend: computed, never stored)."""
+    check = check_plan_vs_legend(project, link)
+    return {**_pick(link, _LINK_FIELDS),
+            "missing_references": link_missing_references(project, link),
+            "legend_check": check.status,
+            "differences": [d.as_dict() for d in check.differences],
+            "legend_empty": check.legend_empty}
+
+
 def lab_book_report(project: Project) -> dict[str, Any]:
     """The integrity report's lab_book section (schema v5).
 
@@ -579,9 +599,7 @@ def lab_book_report(project: Project) -> dict[str, Any]:
                   "lanes": [_pick(lane, _LANE_FIELDS) for lane in g.lanes],
                   "sha256": gel_sha256(g)}
                  for g in lab_book.gels],
-        "gel_links": [{**_pick(link, _LINK_FIELDS),
-                       "missing_references": link_missing_references(project, link)}
-                      for link in lab_book.gel_links],
+        "gel_links": [_link_report(project, link) for link in lab_book.gel_links],
         "entries": {
             "versions": verification.n_versions,
             "notes": verification.n_notes,
@@ -1066,8 +1084,11 @@ def legend_categories(legend) -> list[str]:
 def legend_lane_count(project: Project) -> int:
     """N, the lanes the figure's legend shows: the cells of its lane
     reference rows (the longest, should they differ); 0 without a legend."""
-    rows = lane_reference_rows(project.panel.legend)
-    return max((len(row.cells or []) for row in rows), default=0)
+    return _legend_n(project.panel.legend)
+
+
+def _legend_n(legend) -> int:
+    return max((len(row.cells or []) for row in lane_reference_rows(legend)), default=0)
 
 
 # ---------------------------------------------------------------------------
@@ -1486,11 +1507,14 @@ def set_gel_link(project: Project, blot_id: str, channel_index: int | None, gel_
         check_range(gel, first, last)
         link = GelLink(blot_id=blot_id, channel_index=channel_index, gel_id=gel_id,
                        first_lane=first, last_lane=last)
-        if current is not None and current.model_dump() == link.model_dump():
+        if current is not None and (current.gel_id, current.first_lane, current.last_lane) == (
+                gel_id, first, last):
             return False
         if current is None:
             project.lab_book.gel_links.append(link)
         else:
+            if current.gel_id != gel_id:
+                current.legend_rows = {}      # row choices were for the other plan
             current.gel_id, current.first_lane, current.last_lane = gel_id, first, last
             link = current
         new = link.model_dump(mode="json")
@@ -1586,3 +1610,813 @@ def marker_set_warnings(project: Project, gel: GelPlan,
                                f", but blot {blot.display_name or blot.id}'s {what} uses "
                                f"{names.get(used, used)}.")
     return out
+
+
+# ---------------------------------------------------------------------------
+# Plan <-> legend: check and fill (spec 7.4)
+# ---------------------------------------------------------------------------
+#
+# Each plan category (and "Sample", a pseudo-category for the lanes'
+# samples unless the plan has a category of that name) is given one legend
+# row readable lane by lane (assign_rows), the same way for the check and
+# both fills: the row stored on the gel link (a non-default choice of an
+# earlier fill) while it still exists and is readable; else the row whose
+# left label is the same, trimmed and case-insensitive (upper rows first,
+# then lower; the first wins); else, for the first key still without one,
+# the lane-reference row if no other key has it. Other rows (titles, "kDa")
+# are ignored. Left labels are never changed (they print in the figure).
+# Lanes map one to one from the left: legend lane i <-> gel lane
+# first + i - 1, for i = 1..min(M, N) (M lanes in the range, N in the
+# legend); lanes beyond that are untouched by either fill. Nothing here runs
+# by itself: the check is computed on display, the fills only on request.
+
+LEGEND_FILLED = "legend_filled_from_loading_plan"
+PLAN_FILLED = "loading_plan_filled_from_legend"
+SAMPLE = "Sample"
+
+MATCH, DIFFERS, LANE_COUNT, NO_LEGEND, MISSING_GEL = (
+    "match", "differs", "lane_count", "no_legend", "missing_gel")
+NEW_UPPER, NEW_LOWER = "new_upper", "new_lower"     # fill targets: a new row
+
+
+def _fold(label: str | None) -> str:
+    return (label or "").strip().casefold()
+
+
+def _padded_ids(ids, n: int) -> list[int]:
+    return (list(ids or []) + [0] * n)[:n]
+
+
+def _lane_spans(ids: list[int]) -> dict[int, tuple[int, int]]:
+    """{group id: (first, last)} for contiguous runs of >= 2 lanes, as
+    render.derive_lane_groups (render imports Qt; this module must not)."""
+    spans: dict[int, tuple[int, int]] = {}
+    for gid in {g for g in ids if g}:
+        at = [i for i, g in enumerate(ids) if g == gid]
+        if len(at) >= 2 and at[-1] - at[0] == len(at) - 1:
+            spans[gid] = (at[0], at[-1])
+    return spans
+
+
+def find_legend_row(legend, label: str) -> tuple[str, int] | None:
+    """("upper"|"lower", index) of the first row whose left label matches
+    (trimmed, case-insensitive), or None."""
+    key = _fold(label)
+    if not key:
+        return None
+    for section in ("upper", "lower"):
+        for i, row in enumerate(getattr(legend, f"{section}_rows")):
+            if _fold(row.left) == key:
+                return section, i
+    return None
+
+
+def _is_lane_reference(legend, row) -> bool:
+    return any(row is r for r in lane_reference_rows(legend))
+
+
+def _lane_aligned(legend, section: str, index: int) -> bool:
+    """The row holds one cell per lane, in lane order, ungrouped (a fill can
+    write its cells in place)."""
+    row = getattr(legend, f"{section}_rows")[index]
+    n = _legend_n(legend)
+    if len(row.cells or []) != n:
+        return False
+    if section == "lower" or _is_lane_reference(legend, row):
+        return True
+    return not any(row.cell_groups or [])
+
+
+def legend_lane_values(legend, section: str, index: int) -> list[str] | None:
+    """The row's text over each of the legend's N lanes, or None when it
+    cannot be read lane by lane. Lower rows and the lane-reference row are
+    one cell per lane; a group-label row above them (render's upper layout)
+    is read one level deep: a cell grouped over a lane group of the lane
+    reference covers those lanes. A row nested under another group-label
+    row (parent_groups), or with ungrouped cells not one per lane, is not
+    compared."""
+    rows = getattr(legend, f"{section}_rows")
+    row = rows[index]
+    cells = list(row.cells or [])
+    n = _legend_n(legend)
+    if section == "lower" or _is_lane_reference(legend, row):
+        return cells if len(cells) == n else None
+    ids = _padded_ids(row.cell_groups, len(cells))
+    below = rows[index + 1] if index + 1 < len(rows) else None
+    if below is not None and not _is_lane_reference(legend, below):
+        nested = {g for g in _padded_ids(below.parent_groups, len(below.cells or [])) if g}
+        if any(g in nested for g in ids if g):
+            return None
+    lane_ref = legend.lower_rows[0] if legend.lower_rows else legend.upper_rows[-1]
+    spans = _lane_spans(_padded_ids(lane_ref.cell_groups, n))
+    out = [""] * n
+    for i, (text, gid) in enumerate(zip(cells, ids)):
+        if gid and gid in spans:
+            a, b = spans[gid]
+            for lane in range(a, b + 1):
+                out[lane] = text
+        elif len(cells) == n:
+            out[i] = text
+        else:
+            return None
+    return out
+
+
+def lane_mapping(first: int, last: int, n_legend: int) -> list[tuple[int, int]]:
+    """[(legend lane i, gel lane first + i - 1)] for i = 1..min(M, N)."""
+    k = min(last - first + 1, n_legend)
+    return [(i, first + i - 1) for i in range(1, k + 1)]
+
+
+def mapping_note(first: int, last: int, n_legend: int) -> str | None:
+    """When M != N: which lanes map, and which neither fill touches."""
+    m = last - first + 1
+    if not n_legend or m == n_legend:
+        return None
+    k = min(m, n_legend)
+    text = (f"The figure shows {n_legend} lanes, the range covers {m}: legend lanes "
+            f"{_ranges(list(range(1, k + 1)))} ↔ gel lanes "
+            f"{_ranges(list(range(first, first + k)))}. ")
+    if n_legend > m:
+        rest = list(range(k + 1, n_legend + 1))
+        return text + (f"Legend lane{'s' if len(rest) > 1 else ''} {_ranges(rest)} "
+                       "are left as they are.")
+    rest = list(range(first + k, last + 1))
+    return text + f"Gel lane{'s' if len(rest) > 1 else ''} {_ranges(rest)} are left as they are."
+
+
+def _plan_keys(gel: GelPlan) -> list[tuple[str, bool]]:
+    """(label, is_sample): the plan's categories, then the Sample
+    pseudo-category unless a category already has that name."""
+    keys = [(c, False) for c in gel.categories]
+    if SAMPLE.casefold() not in {_fold(c) for c in gel.categories}:
+        keys.append((SAMPLE, True))
+    return keys
+
+
+def _plan_value(gel: GelPlan, lane_number: int, label: str, is_sample: bool) -> str:
+    if not 1 <= lane_number <= len(gel.lanes):
+        return ""
+    lane = gel.lanes[lane_number - 1]
+    if is_sample:
+        return lane.sample
+    i = gel.categories.index(label)
+    return lane.values[i] if i < len(lane.values) else ""
+
+
+@dataclass(frozen=True)
+class LegendDifference:
+    lane: int              # gel lane
+    legend_lane: int       # the legend lane it maps to
+    category: str
+    plan: str
+    legend: str
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"lane": self.lane, "legend_lane": self.legend_lane,
+                "category": self.category, "plan": self.plan, "legend": self.legend}
+
+
+RowPos = tuple[str, int]                 # ("upper" | "lower", index)
+
+
+def lane_reference_row(legend) -> RowPos | None:
+    """The row the figure takes its lanes from (render): the first lower
+    row, else the last upper row."""
+    if legend.lower_rows:
+        return ("lower", 0)
+    if legend.upper_rows:
+        return ("upper", len(legend.upper_rows) - 1)
+    return None
+
+
+def readable_rows(legend) -> list[RowPos]:
+    """Rows that can be read (and written) lane by lane, upper then lower."""
+    return [(section, i) for section in ("upper", "lower")
+            for i in range(len(getattr(legend, f"{section}_rows")))
+            if legend_lane_values(legend, section, i) is not None]
+
+
+def describe_row(legend, pos, *, stored: bool = False) -> str:
+    """A legend row in words: "upper row 2 (unlabelled)", "lower row 1
+    'siRNA'"; " (stored choice)" when it comes from GelLink.legend_rows."""
+    section, i = pos
+    label = (getattr(legend, f"{section}_rows")[i].left or "").strip()
+    text = f"{section} row {i + 1} " + (f"'{label}'" if label else "(unlabelled)")
+    return text + (" (stored choice)" if stored else "")
+
+
+def target_label(legend, target, *, stored: bool = False) -> str:
+    """How a fill target reads in the dialog: "Upper row 2 (unlabelled),
+    lane row", "New row above the blots"…"""
+    if target == NEW_UPPER:
+        return "New row above the blots"
+    if target == NEW_LOWER:
+        return "New row below the blots"
+    if target is None:
+        return "(no row)"
+    text = describe_row(legend, target)
+    text = text[0].upper() + text[1:]
+    if lane_reference_row(legend) == target:
+        text += ", lane row"
+    return text + (" (stored choice)" if stored else "")
+
+
+@dataclass(frozen=True)
+class RowAssignment:
+    rows: dict[str, RowPos | None]       # key -> its row (None: none)
+    stale: tuple[str, ...] = ()          # stored rows no longer usable
+    not_compared: tuple[str, ...] = ()   # label matches a row not readable lane by lane
+    from_stored: tuple[str, ...] = ()    # keys whose row is their stored choice
+
+
+def _stored_pos(stored, key: str) -> RowPos | None:
+    ref = (stored or {}).get(key)
+    if ref is None:
+        return None
+    if isinstance(ref, dict):
+        return (ref.get("zone"), ref.get("index"))
+    return (ref.zone, ref.index)
+
+
+def assign_rows(gel: GelPlan, legend, stored=None) -> RowAssignment:
+    """Each plan key's legend row: the stored one (link.legend_rows) while it
+    exists and is readable, else the label match, else (for the first key
+    still without one) the lane-reference row if free and unlabelled: a
+    labelled row is used only by a stored choice or a label match. Two keys
+    never share a row."""
+    readable = set(readable_rows(legend))
+    keys = [label for label, _is_sample in _plan_keys(gel)]
+    rows: dict[str, RowPos | None] = {}
+    taken: set[RowPos] = set()
+    stale, not_compared = [], []
+    for key in keys:
+        pos = _stored_pos(stored, key)
+        if pos is None:
+            continue
+        if pos in readable and pos not in taken:
+            rows[key] = pos
+            taken.add(pos)
+        else:
+            stale.append(key)
+    from_stored = tuple(rows)
+    for key in keys:
+        if key in rows:
+            continue
+        found = find_legend_row(legend, key)
+        if found is None or found in taken:
+            continue
+        if found not in readable:
+            not_compared.append(key)
+            continue
+        rows[key] = found
+        taken.add(found)
+    ref = lane_reference_row(legend)
+    if (ref is not None and ref in readable and ref not in taken
+            and not (getattr(legend, f"{ref[0]}_rows")[ref[1]].left or "").strip()):
+        for key in keys:
+            if key not in rows and key not in not_compared:
+                rows[key] = ref
+                taken.add(ref)
+                break
+    return RowAssignment({key: rows.get(key) for key in keys}, tuple(stale),
+                         tuple(not_compared), from_stored)
+
+
+@dataclass(frozen=True)
+class LegendCheck:
+    status: str                                  # MATCH, DIFFERS, LANE_COUNT, NO_LEGEND, MISSING_GEL
+    differences: tuple[LegendDifference, ...] = ()
+    unmatched: tuple[str, ...] = ()              # categories (and Sample) without a row
+    not_compared: tuple[str, ...] = ()           # rows not readable lane by lane
+    n_legend: int = 0
+    n_range: int = 0
+    stale: tuple[str, ...] = ()                  # stored rows no longer matching
+    rows: tuple[tuple[str, str], ...] = ()       # (key, describe_row) of each row compared
+    legend_empty: bool = False                   # differs only because every cell compared is empty
+    compared_lanes: tuple[int, ...] = ()         # the gel lanes compared (mapped)
+
+
+def compare_plan_and_legend(gel: GelPlan, legend, first: int, last: int,
+                            stored=None) -> LegendCheck:
+    """The check, pure, with the rows of assign_rows. Values compared
+    trimmed and case-sensitive, over the mapped lanes only. A category
+    without a row does not make it differ (listed in unmatched; Sample too
+    when the plan names samples in the mapped lanes)."""
+    n, m = _legend_n(legend), last - first + 1
+    if n == 0:
+        return LegendCheck(NO_LEGEND, n_legend=0, n_range=m)
+    assigned = assign_rows(gel, legend, stored)
+    mapping = lane_mapping(first, last, n)
+    differences, unmatched, rows = [], [], []
+    shown_cells = []
+    for label, is_sample in _plan_keys(gel):
+        pos = assigned.rows[label]
+        if pos is None:
+            named = not is_sample or any(
+                _plan_value(gel, gel_lane, label, True).strip() for _i, gel_lane in mapping)
+            if named and label not in assigned.not_compared:
+                unmatched.append(label)
+            continue
+        rows.append((label, describe_row(legend, pos, stored=label in assigned.from_stored)))
+        values = legend_lane_values(legend, *pos)
+        for legend_lane, gel_lane in mapping:
+            plan = _plan_value(gel, gel_lane, label, is_sample).strip()
+            shown = values[legend_lane - 1].strip()
+            shown_cells.append(shown)
+            if plan != shown:
+                differences.append(LegendDifference(gel_lane, legend_lane, label, plan, shown))
+    status = LANE_COUNT if m != n else DIFFERS if differences else MATCH
+    empty = bool(differences) and not any(shown_cells)
+    return LegendCheck(status, tuple(differences), tuple(unmatched), assigned.not_compared,
+                       n, m, assigned.stale, tuple(rows), empty,
+                       tuple(gel_lane for _i, gel_lane in mapping))
+
+
+def check_plan_vs_legend(project: Project, link) -> LegendCheck:
+    """The link's plan against the figure's legend (spec 7.4): match,
+    differs, lane_count (M != N; differences still listed for the mapped
+    lanes), no_legend, or missing_gel. Rows as assign_rows, with the link's
+    stored choices. Computed on display, never stored."""
+    gel = find_gel(project.lab_book, link.gel_id)
+    if gel is None:
+        return LegendCheck(MISSING_GEL, n_legend=_legend_n(project.panel.legend),
+                           n_range=link.last_lane - link.first_lane + 1)
+    return compare_plan_and_legend(gel, project.panel.legend, link.first_lane, link.last_lane,
+                                   getattr(link, "legend_rows", None))
+
+
+def check_summary(check: LegendCheck) -> str:
+    """One line for the gel box."""
+    if check.status == NO_LEGEND:
+        return "No legend lanes yet: nothing to compare."
+    if check.status == MISSING_GEL:
+        return "The gel is missing from the lab book: nothing to compare."
+    if check.status == MATCH:
+        text = "Matches the legend."
+    else:
+        lanes = sorted({d.lane for d in check.differences})
+        names = list(dict.fromkeys(d.category for d in check.differences))
+        text = (f"Differs from the legend in lane{'s' if len(lanes) > 1 else ''} "
+                f"{_ranges(lanes)} ({', '.join(names)})." if lanes else "")
+        if check.legend_empty:
+            lanes = list(check.compared_lanes)
+            text = (f"Legend empty in lane{'s' if len(lanes) > 1 else ''} {_ranges(lanes)} "
+                    f"({', '.join(names)}): fill it from the loading plan?")
+        if check.status == LANE_COUNT:
+            text = (f"The figure shows {check.n_legend} lanes, the range covers "
+                    f"{check.n_range}. {text}").strip()
+    if check.stale:
+        text += (f" Stored row no longer matches for {', '.join(check.stale)}, "
+                 "using defaults.")
+    return text
+
+
+def compared_rows_text(check: LegendCheck) -> str:
+    """Which row each category is compared with, one line ("" when none)."""
+    if not check.rows:
+        return ""
+    return "Rows compared: " + "; ".join(f"{key}: {text}" for key, text in check.rows) + "."
+
+
+def _unique_links_in_panel_order(project: Project) -> list[GelLink]:
+    """The stored gel links of blots in the panel, in panel order (the
+    blot's own first, then its channels'); duplicate keys left out."""
+    lab_book = project.lab_book
+    if lab_book is None:
+        return []
+    out = []
+    for blot in project.panel.blots:
+        links = [g for g in lab_book.gel_links if g.blot_id == blot.id]
+        keys = [g.channel_index for g in links]
+        links = [g for g in links if keys.count(g.channel_index) == 1]
+        out += sorted(links, key=lambda g: -1 if g.channel_index is None else g.channel_index)
+    return out
+
+
+def legend_plan_warning(project: Project) -> tuple[str, GelLink] | None:
+    """The Legend tab's strip: (text, the first link whose check differs or
+    has another lane count), or None. "Legend not filled from…" when that
+    link's compared legend cells are all empty."""
+    flagged = [link for link in _unique_links_in_panel_order(project)
+               if check_plan_vs_legend(project, link).status in (DIFFERS, LANE_COUNT)]
+    if not flagged:
+        return None
+    first = flagged[0]
+    gel = find_gel(project.lab_book, first.gel_id)
+    lead = ("Legend not filled from the loading plan of"
+            if check_plan_vs_legend(project, first).legend_empty
+            else "Differs from the loading plan of")
+    text = f"{lead} {gel.name or gel.id} (lanes {first.first_lane}–{first.last_lane})"
+    others = len(flagged) - 1
+    if others:
+        text += f" and {others} other row{'s' if others > 1 else ''}"
+    return text + ".", first
+
+
+def links_differing_with(project: Project, legend, link) -> list[str]:
+    """Decision 10: the other linked rows whose check would differ (or have
+    another lane count) with this legend, as phrases."""
+    out = []
+    for other in _unique_links_in_panel_order(project):
+        if (other.blot_id, other.channel_index) == (link.blot_id, link.channel_index):
+            continue
+        gel = find_gel(project.lab_book, other.gel_id)
+        if gel is None:
+            continue
+        check = compare_plan_and_legend(gel, legend, other.first_lane, other.last_lane,
+                                        other.legend_rows)
+        if check.status in (DIFFERS, LANE_COUNT):
+            out.append(f"{_link_where(other)} ({gel_link_summary(project.lab_book, other)})")
+    return out
+
+
+# --- Fill previews -----------------------------------------------------------
+
+@dataclass(frozen=True)
+class FillOption:
+    """One "Write to" / "Read from" choice of a line, with what it would do."""
+    target: Any                     # RowPos, NEW_UPPER or NEW_LOWER
+    label: str
+    old: tuple[str, ...] | None     # None: a new row
+    new: tuple[str, ...]
+    notes: tuple[str, ...] = ()     # amber
+    flatten: bool = False           # a grouped row becomes one cell per lane
+
+    @property
+    def changed(self) -> bool:
+        return self.old is None or self.new != self.old
+
+
+@dataclass(frozen=True)
+class FillItem:
+    """One line of a fill preview: a checkbox, a target choice, old -> new."""
+    key: str                        # what the fill's choices name
+    label: str
+    kind: str                       # "category", "sample", "new_category"
+    options: tuple[FillOption, ...]
+    default: int | None             # index into options; None: no default
+    checked: bool                   # ticked by default
+    notes: tuple[str, ...] = ()     # amber, for the line
+
+    def option(self, target) -> FillOption | None:
+        return next((o for o in self.options if o.target == target), None)
+
+    @property
+    def target(self):
+        return self.options[self.default].target if self.default is not None else None
+
+
+@dataclass(frozen=True)
+class FillPreview:
+    items: tuple[FillItem, ...]
+    notes: tuple[str, ...] = ()     # amber, for the whole fill
+
+    def defaults(self) -> dict[str, Any]:
+        """{key: target} of the lines ticked by default."""
+        return {i.key: i.target for i in self.items if i.checked and i.target is not None}
+
+
+def _legend_option(legend, gel: GelPlan, first: int, last: int, label: str,
+                   is_sample: bool, target) -> FillOption:
+    n, m = _legend_n(legend), last - first + 1
+    width = n or m                                  # cells of a filled lane row
+    values = [_plan_value(gel, gel_lane, label, is_sample)
+              for _i, gel_lane in lane_mapping(first, last, width)]
+    if target in (NEW_UPPER, NEW_LOWER):
+        notes = ()
+        if target == NEW_LOWER and legend.upper_rows and not legend.lower_rows:
+            notes = (("A row below the blots: the figure's lanes would then follow the "
+                      "lower rows, not the last upper row."),)
+        return FillOption(target, target_label(legend, target), None,
+                          tuple(values + [""] * (width - len(values))), notes)
+    section, index = target
+    row = getattr(legend, f"{section}_rows")[index]
+    old = tuple(row.cells or [])
+    notes: list[str] = []
+    flatten = n > 0 and not _lane_aligned(legend, section, index)
+    if n == 0:
+        new = tuple(values)
+    elif flatten:
+        new = tuple(values + [""] * (n - len(values)))
+        notes.append("This row is grouped over several lanes: filling gives it one cell "
+                     "per lane and removes its grouping.")
+    else:
+        new = tuple(values) + old[len(values):]
+    if len(new) != len(old) and not flatten and (row.cell_groups or row.parent_groups):
+        notes.append("Its cell count changes: its groups are reset.")
+    return FillOption(target, target_label(legend, target), old, new, tuple(notes), flatten)
+
+
+def legend_fill_preview(legend, gel: GelPlan, first: int, last: int,
+                        stored=None) -> FillPreview:
+    """What "Fill legend from loading plan…" would do, one line per category
+    and Sample, each with a "Write to" choice: every row readable lane by
+    lane, a new row above the blots, a new row below. Default: the row of
+    assign_rows (stored choice, label match, lane-reference row), else a new
+    row above the blots. A grouped row and a category whose label names a
+    row not readable lane by lane are offered unticked; Sample is ticked
+    only when it is the only line or writes the unlabelled lane-reference
+    row, and no category is ticked."""
+    n, m = _legend_n(legend), last - first + 1
+    assigned = assign_rows(gel, legend, stored)
+    targets = [*readable_rows(legend), NEW_UPPER, NEW_LOWER]
+    items = []
+    for label, is_sample in _plan_keys(gel):
+        options = [_legend_option(legend, gel, first, last, label, is_sample, t)
+                   for t in targets]
+        default_target = assigned.rows[label] or NEW_UPPER
+        default = targets.index(default_target)
+        if label in assigned.from_stored:
+            options[default] = replace(options[default], label=target_label(
+                legend, default_target, stored=True))
+        options = tuple(options)
+        chosen = options[default]
+        notes = ()
+        if label in assigned.not_compared:
+            notes = ((f"The row named “{label}” is not one cell per lane; pick where to "
+                      "write."),)
+        checked = (chosen.changed and not chosen.flatten
+                   and label not in assigned.not_compared)
+        items.append(FillItem(label, label, "sample" if is_sample else "category", options,
+                              default, checked, notes))
+    # Sample: ticked only when it is the only line, or it writes the
+    # (unlabelled) lane-reference row; never when categories are ticked.
+    ref = lane_reference_row(legend)
+    others_ticked = any(i.checked for i in items if i.kind != "sample")
+    items = [replace(i, checked=i.checked and not others_ticked
+                     and (len(items) == 1 or (ref is not None and i.target == ref)))
+             if i.kind == "sample" else i for i in items]
+    notes = [note for note in (mapping_note(first, last, n),) if note]
+    if n == 0 and (legend.upper_rows or legend.lower_rows):
+        notes.append(f"The legend has no lanes yet: filling gives it {m}; the other lane "
+                     "rows get empty cells.")
+    if assigned.stale:
+        notes.append(f"Stored row no longer matches for {', '.join(assigned.stale)}, "
+                     "using defaults.")
+    return FillPreview(tuple(items), tuple(notes))
+
+
+def _set_cells(row: LegendRow, cells: list[str], *, reset: bool = False) -> None:
+    """New cells; groups reset to 0 when the cell count changes (or reset)."""
+    if reset or len(cells) != len(row.cells or []):
+        if row.cell_groups:
+            row.cell_groups = [0] * len(cells)
+        if row.parent_groups:
+            row.parent_groups = [0] * len(cells)
+    row.cells = list(cells)
+
+
+def _choices(preview: FillPreview, choices) -> dict[str, Any]:
+    """{key: target}: a mapping as given, or keys (their default targets).
+    ValueError when two keys name the same existing row, or a target is not
+    offered for its line."""
+    if isinstance(choices, dict):
+        chosen = dict(choices)
+    else:
+        defaults = {i.key: i.target for i in preview.items}
+        chosen = {i.key: defaults[i.key] for i in preview.items
+                  if _fold(i.key) in {_fold(c) for c in choices}}
+    items = {i.key: i for i in preview.items}
+    seen: dict[RowPos, str] = {}
+    for key, target in chosen.items():
+        item = items.get(key)
+        if item is None or target is None or item.option(target) is None:
+            raise ValueError(f"No such choice for {key!r}: {target!r}.")
+        if isinstance(target, tuple):
+            if target in seen:
+                raise ValueError(f"“{seen[target]}” and “{key}” cannot use the same row.")
+            seen[target] = key
+    return chosen
+
+
+def _apply_legend_fill(legend, plan: GelPlan, first: int, last: int, choices,
+                       stored=None):
+    """(new legend, {key: final row}, (insert position, count) of the new
+    upper rows inserted before the lane-reference row, or None)."""
+    preview = legend_fill_preview(legend, plan, first, last, stored)
+    chosen = _choices(preview, choices)
+    out = legend.model_copy(deep=True)
+    old_n = _legend_n(legend)
+    items = {i.key: i for i in preview.items}
+    final: dict[str, RowPos] = {}
+    for key, target in chosen.items():                 # existing rows (positions stable)
+        if isinstance(target, tuple):
+            option = items[key].option(target)
+            if option.changed:
+                _set_cells(getattr(out, f"{target[0]}_rows")[target[1]], list(option.new),
+                           reset=option.flatten)
+            final[key] = target
+    before_lane_row = bool(legend.upper_rows) and not legend.lower_rows
+    at = len(out.upper_rows) - 1 if before_lane_row else len(out.upper_rows)
+    inserted = 0
+    for key, target in chosen.items():
+        if target == NEW_UPPER:
+            row = LegendRow(left=items[key].label, cells=list(items[key].option(target).new))
+            out.upper_rows.insert(at + inserted, row)
+            final[key] = ("upper", at + inserted)
+            inserted += 1
+    if before_lane_row and inserted:                   # the lane row moved down
+        for key, pos in final.items():
+            if pos == ("upper", at) and chosen[key] != NEW_UPPER:
+                final[key] = ("upper", at + inserted)
+    for key, target in chosen.items():
+        if target == NEW_LOWER:
+            out.lower_rows.append(LegendRow(left=items[key].label,
+                                            cells=list(items[key].option(target).new)))
+            final[key] = ("lower", len(out.lower_rows) - 1)
+    new_n = _legend_n(out)
+    if new_n != old_n:
+        for row in lane_reference_rows(out):
+            if len(row.cells or []) != new_n:
+                _set_cells(row, (list(row.cells or []) + [""] * new_n)[:new_n])
+    shift = (at, inserted) if before_lane_row and inserted else None
+    return out, final, shift
+
+
+def fill_legend_from_plan(legend, plan: GelPlan, first: int, last: int,
+                          categories, stored=None) -> LegendSettings:
+    """A new legend (pure; the legend given is not changed). categories:
+    keys (each to its default row) or {key: target}. New upper rows go just
+    above the lane-reference row (or after the upper rows when there are
+    lower rows), so lane_reference_rows is unchanged; an empty legend gets
+    upper rows. When the lane count changes (a legend without lanes), the
+    other lane-reference rows are padded with ""."""
+    return _apply_legend_fill(legend, plan, first, last, categories, stored)[0]
+
+
+def plan_fill_preview(gel: GelPlan, legend, first: int, last: int,
+                      stored=None) -> FillPreview:
+    """What "Fill loading plan from legend…" would do: one line per category
+    and Sample with a "Read from" choice (every row readable lane by lane;
+    default as assign_rows; none: unticked), and the legend's other
+    labelled rows offered, unticked, as new categories. Lanes outside the
+    mapping are untouched."""
+    n = _legend_n(legend)
+    if n == 0:
+        return FillPreview((), ("The legend has no lanes: nothing to copy.",))
+    mapping = lane_mapping(first, last, n)
+    assigned = assign_rows(gel, legend, stored)
+    targets = readable_rows(legend)
+    items, unmatched = [], []
+    for label, is_sample in _plan_keys(gel):
+        old = tuple(_plan_value(gel, gel_lane, label, is_sample) for _i, gel_lane in mapping)
+        options = []
+        for target in targets:
+            values = legend_lane_values(legend, *target)
+            options.append(FillOption(target, target_label(legend, target), old,
+                                      tuple(values[i - 1] for i, _g in mapping)))
+        pos = assigned.rows[label]
+        default = targets.index(pos) if pos is not None else None
+        if default is not None and label in assigned.from_stored:
+            options[default] = replace(options[default], label=target_label(
+                legend, pos, stored=True))
+        if default is None and not is_sample:
+            unmatched.append(label)
+        checked = default is not None and not is_sample and options[default].changed
+        if options:
+            items.append(FillItem(label, label, "sample" if is_sample else "category",
+                                  tuple(options), default, checked))
+    used = {pos for pos in assigned.rows.values() if pos is not None}
+    known = {_fold(c) for c in gel.categories} | {_fold(SAMPLE)}
+    for target in targets:
+        row = getattr(legend, f"{target[0]}_rows")[target[1]]
+        label = (row.left or "").strip()
+        if not label or _fold(label) in known or target in used:
+            continue
+        values = legend_lane_values(legend, *target)
+        new = tuple(values[i - 1] for i, _gel_lane in mapping)
+        if not any(v.strip() for v in new):
+            continue
+        known.add(_fold(label))
+        option = FillOption(target, target_label(legend, target), None, new)
+        items.append(FillItem(label, label, "new_category", (option,), 0, False,
+                              ("A new category of the plan.",)))
+    notes = [note for note in (mapping_note(first, last, n),) if note]
+    if unmatched:
+        notes.append("No legend row for: " + ", ".join(unmatched) + " (pick one, or they "
+                     "are left as they are).")
+    if assigned.not_compared:
+        notes.append("Not one cell per lane in the legend: " + ", ".join(assigned.not_compared)
+                     + ".")
+    if assigned.stale:
+        notes.append(f"Stored row no longer matches for {', '.join(assigned.stale)}, "
+                     "using defaults.")
+    return FillPreview(tuple(items), tuple(notes))
+
+
+def _apply_plan_fill(plan: GelPlan, legend, first: int, last: int, choices, stored=None):
+    """(new plan, {key: row read})."""
+    preview = plan_fill_preview(plan, legend, first, last, stored)
+    chosen = _choices(preview, choices)
+    items = {i.key: i for i in preview.items}
+    out = plan.model_copy(deep=True)
+    mapping = lane_mapping(first, last, _legend_n(legend))
+    for key, target in chosen.items():
+        item = items[key]
+        if item.kind == "new_category":
+            out.categories.append(item.label)
+        for (_i, gel_lane), value in zip(mapping, item.option(target).new):
+            if not 1 <= gel_lane <= len(out.lanes):
+                continue
+            lane = out.lanes[gel_lane - 1]
+            if item.kind == "sample":
+                lane.sample = value
+                continue
+            i = out.categories.index(item.label)
+            lane.values = (list(lane.values) + [""] * len(out.categories))[:len(out.categories)]
+            lane.values[i] = value
+    if len(out.categories) != len(plan.categories):
+        for lane in out.lanes:
+            lane.values = (list(lane.values) + [""] * len(out.categories))[:len(out.categories)]
+    return out, dict(chosen)
+
+
+def fill_plan_from_legend(plan: GelPlan, legend, first: int, last: int,
+                          categories, stored=None) -> GelPlan:
+    """A new plan (pure; the plan given is not changed): the chosen lines
+    read into the mapped lanes. categories: keys (their default rows) or
+    {key: row}. New categories get "" in every other lane."""
+    return _apply_plan_fill(plan, legend, first, last, categories, stored)[0]
+
+
+# --- Logged fills ----------------------------------------------------------
+
+def _fill_note(link, gel: GelPlan, names: list[str], direction: str) -> str:
+    return (f"{direction} {gel.name or gel.id}, lanes {link.first_lane}–{link.last_lane} "
+            f"({_link_where(link)}): " + ", ".join(names))
+
+
+def _store_choices(project: Project, link, gel: GelPlan, legend, final: dict[str, RowPos],
+                   kept: dict, timestamp_utc: str) -> None:
+    """Keep on the link the rows chosen that the defaults would not give (on
+    the legend and plan as they now are), dropping those that now match the
+    defaults; logged as gel_link_changed on legend_rows when that changes."""
+    stored = {k: v for k, v in kept.items() if k not in final}
+    for key, pos in final.items():
+        if assign_rows(gel, legend, stored).rows.get(key) != pos:
+            stored[key] = {"zone": pos[0], "index": pos[1]}
+    old = {k: _ref_dict(v) for k, v in link.legend_rows.items()}
+    new = {k: _ref_dict(v) for k, v in stored.items()}
+    if new == old:
+        return
+    link.legend_rows = {k: LegendRowRef(**v) for k, v in new.items()}
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=GEL_LINK_CHANGED, target_type="lab_book",
+        target_id=link.blot_id,
+        field=f"lab_book.gel_links[{probe_key(link.blot_id, link.channel_index)}].legend_rows",
+        old_value=old, new_value=new, note="rows chosen in the fill"))
+
+
+def _ref_dict(ref) -> dict[str, Any]:
+    return dict(ref) if isinstance(ref, dict) else {"zone": ref.zone, "index": ref.index}
+
+
+def fill_legend(project: Project, link, categories, *, timestamp_utc: str) -> bool:
+    """Apply a legend fill from the link's plan to panel.legend, logged as one
+    legend_filled_from_loading_plan (old and new legend); a non-default row
+    choice is stored on the link in the same gesture (gel_link_changed on
+    its legend_rows). False (nothing logged) when the legend does not
+    change. Never called by itself."""
+    gel = _gel(project, link.gel_id)
+    old = project.panel.legend
+    new, final, shift = _apply_legend_fill(old, gel, link.first_lane, link.last_lane,
+                                           categories, link.legend_rows)
+    if new.model_dump(mode="json") == old.model_dump(mode="json"):
+        return False
+    old_value = old.model_dump(mode="json")
+    project.panel.legend = new
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=LEGEND_FILLED, target_type="project",
+        target_id=project.project.id, field="panel.legend", old_value=old_value,
+        new_value=new.model_dump(mode="json"),
+        note=_fill_note(link, gel, list(final), "from")))
+    kept = {k: _ref_dict(v) for k, v in link.legend_rows.items()}
+    if shift is not None:                       # rows inserted above the lane row
+        at, count = shift
+        for ref in kept.values():
+            if ref["zone"] == "upper" and ref["index"] >= at:
+                ref["index"] += count
+    _store_choices(project, link, gel, new, final, kept, timestamp_utc)
+    return True
+
+
+def fill_plan(project: Project, link, categories, *, timestamp_utc: str) -> bool:
+    """Apply a plan fill from the legend to the link's plan, logged as one
+    loading_plan_filled_from_legend (old and new categories and lanes); a
+    non-default row choice is stored on the link in the same gesture.
+    False (nothing logged) when the plan does not change."""
+    gel = _gel(project, link.gel_id)
+    legend = project.panel.legend
+    new, chosen = _apply_plan_fill(gel, legend, link.first_lane, link.last_lane, categories,
+                                   link.legend_rows)
+    if (new.categories, _dump_lanes(new)) == (gel.categories, _dump_lanes(gel)):
+        return False
+    old = {"categories": list(gel.categories), "lanes": _dump_lanes(gel)}
+    gel.categories, gel.lanes = new.categories, new.lanes
+    _log_gel(project, PLAN_FILLED, gel.id, f"lab_book.gels[{gel.id}]", old,
+             {"categories": list(gel.categories), "lanes": _dump_lanes(gel)}, timestamp_utc,
+             note=_fill_note(link, gel, list(chosen), "from the legend into"))
+    kept = {k: _ref_dict(v) for k, v in link.legend_rows.items()}
+    _store_choices(project, link, gel, legend, dict(chosen), kept, timestamp_utc)
+    return True

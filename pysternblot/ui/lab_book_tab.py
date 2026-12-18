@@ -7,10 +7,10 @@
 
 """The Lab book tab: what the figure needs to be reproducible.
 
-Pages in this version: "Blots & channels" (a probe record per ECL blot and
-per NIR channel), "Antibodies & methods" (the project's copies of library
-entries) and "Notes" (append-only dated notes, ui/lab_book_notes.py). Gels
-come later.
+Pages: "Gels" (loading plans, ui/lab_book_gels.py), "Blots & channels" (a
+probe record and a gel link per ECL blot and per NIR channel), "Antibodies &
+methods" (the project's copies of library entries) and "Notes" (append-only
+dated notes, ui/lab_book_notes.py).
 
 Every change goes through a labbook.py function, which logs it; the tab
 calls one only after host.lab_book_may_edit() (read-only refusal) and saves
@@ -60,11 +60,15 @@ from .lab_book_forms import (
     RecordForm,
     blot_label,
     channel_label,
+    mnemonic_text,
 )
+from .lab_book_gels import GelLinkBox, GelsPage
 from .lab_book_notes import NotesPage
 
-PAGE_PROBES = "Blots & channels"
-PAGE_RECORDS = "Antibodies & methods"
+PAGE_GELS = "Gels"
+# Tab texts: Qt reads & as a mnemonic marker, so a literal & is doubled.
+PAGE_PROBES = mnemonic_text("Blots & channels")
+PAGE_RECORDS = mnemonic_text("Antibodies & methods")
 PAGE_NOTES = "Notes"
 DRIFT_TEXT = {"changed": "library entry changed", "gone": "not in library"}
 
@@ -77,7 +81,7 @@ def probe_rows(project) -> list[dict[str, Any]]:
     """One row per ECL blot and per NIR channel, in panel order, then one
     per probe record whose blot or channel is gone (missing, kept). A row
     with several probe records (a duplicate key) has "conflict" = their
-    number, else 0."""
+    number, else 0; "gel_conflict" likewise for gel links."""
     rows = []
     present = set()
     for blot in project.panel.blots:
@@ -104,8 +108,10 @@ def probe_rows(project) -> list[dict[str, Any]]:
                          "asset": None})
             present.add(key)
     dups = labbook.duplicate_keys(lab_book.probes) if lab_book is not None else {}
+    gel_dups = labbook.duplicate_keys(lab_book.gel_links) if lab_book is not None else {}
     for row in rows:
         row["conflict"] = dups.get((row["blot_id"], row["channel_index"]), 0)
+        row["gel_conflict"] = gel_dups.get((row["blot_id"], row["channel_index"]), 0)
     return rows
 
 
@@ -180,10 +186,16 @@ class LabBookTab(QWidget):
         root.setContentsMargins(10, 10, 10, 10)
         self.pages = QTabWidget()
         root.addWidget(self.pages)
+        self.gels_page = GelsPage()
+        self.gels_page.changed.connect(self._on_gels_changed)
+        self.pages.addTab(self.gels_page, PAGE_GELS)
         self.pages.addTab(self._build_probe_page(), PAGE_PROBES)
         self.pages.addTab(self._build_record_page(), PAGE_RECORDS)
         self.notes_page = NotesPage()
         self.pages.addTab(self.notes_page, PAGE_NOTES)
+        # Gels come first, in bench order; the tab still opens on Blots &
+        # channels, as before there were gels.
+        self.pages.setCurrentIndex(1)
         self.empty_label = QLabel("Open a project to see its lab book.")
         root.addWidget(self.empty_label)
         self._show_project_state()
@@ -214,6 +226,10 @@ class LabBookTab(QWidget):
         self.resolve_btn.setVisible(False)
         self.resolve_btn.clicked.connect(self._resolve_conflict)
         rl.addWidget(self.resolve_btn, 0, Qt.AlignLeft)
+        self.gel_box = GelLinkBox()
+        self.gel_box.link_requested.connect(self._on_gel_link)
+        self.gel_box.resolve_requested.connect(self._resolve_gel_conflict)
+        rl.addWidget(self.gel_box)
         self.probe_form = ProbeForm()
         self.probe_form.field_committed.connect(self._on_probe_field)
         self.probe_form.library_requested.connect(self._on_probe_library)
@@ -289,6 +305,7 @@ class LabBookTab(QWidget):
         self._selected_probe = None
         self._selected_record = None
         self.notes_page.bind(project, host)
+        self.gels_page.bind(project, host)
         self.reload()
 
     def _show_project_state(self) -> None:
@@ -301,6 +318,7 @@ class LabBookTab(QWidget):
         self._show_project_state()
         if self._project is None:
             return
+        self.gels_page.reload()
         self._reload_probe_list()
         self._reload_records()
         self.notes_page.reload()
@@ -309,12 +327,16 @@ class LabBookTab(QWidget):
     def set_read_only(self, read_only: bool) -> None:
         self._read_only = read_only
         self.notes_page.set_read_only(read_only)
+        self.gels_page.set_read_only(read_only)
         self._apply_read_only()
 
     def _apply_read_only(self) -> None:
         ro = self._read_only
         self.probe_form.set_read_only(ro or self._probe_row_locked())
         self.resolve_btn.setEnabled(not ro)
+        row = self._current_probe_row() if self._project is not None else None
+        if row is not None:
+            self.gel_box.show_row(self._project, row, ro)
         for form in self.record_forms.values():
             form.set_read_only(ro)
         for b in (self.new_antibody_btn, self.new_method_btn, self.from_library_btn,
@@ -357,8 +379,10 @@ class LabBookTab(QWidget):
             text = row["label"] + ("" if row["in_figure"] or row["missing"] else " — not in figure")
             if row["conflict"]:
                 text += f" — conflict: {row['conflict']} records"
+            if row["gel_conflict"]:
+                text += f" — conflict: {row['gel_conflict']} gel links"
             item = QListWidgetItem(text)
-            if row["conflict"]:
+            if row["conflict"] or row["gel_conflict"]:
                 item.setForeground(QBrush(QColor("#dc2626")))
             elif row["missing"]:
                 item.setForeground(QBrush(QColor("#9ca3af")))
@@ -409,6 +433,69 @@ class LabBookTab(QWidget):
         self.resolve_btn.setVisible(conflict)
         self.resolve_btn.setEnabled(not self._read_only)
         self.probe_form.set_read_only(self._read_only or row["missing"] or conflict)
+        self._show_gel_link(row)
+
+    def _show_gel_link(self, row) -> None:
+        """The gel box, and the plan's amounts in place of Amount loaded when
+        the blot or channel is linked to an existing plan (decision 9)."""
+        self.gel_box.show_row(self._project, row, self._read_only)
+        link, _inherited = self.gel_box.link()
+        gel = labbook.find_gel(self._project.lab_book, link.gel_id) if link is not None else None
+        self.probe_form.set_amount_summary(
+            labbook.amount_summary(gel, link.first_lane, link.last_lane)
+            if gel is not None and link.last_lane <= len(gel.lanes) else None)
+
+    def _on_gels_changed(self) -> None:
+        """A plan changed on the Gels page: gel lists, ranges and amounts here,
+        and the Notes link list, follow."""
+        self._reload_probe_list()
+        self.notes_page.reload()
+
+    def _on_gel_link(self, channel_index, gel_id, first: int, last: int) -> None:
+        """Link (or unlink, gel_id None) the selected blot, or the channel
+        given, to a gel's lanes (0, 0: the default range)."""
+        row = self._current_probe_row()
+        if row is None:
+            return
+        if not self._may_edit():
+            self.gel_box.mark_unsaved()
+            return
+        snap = self._snapshot()
+        try:
+            changed = labbook.set_gel_link(
+                self._project, row["blot_id"], channel_index, gel_id,
+                first or None, last or None, timestamp_utc=_now())
+        except (ValueError, KeyError, labbook.DuplicateKeyError) as e:
+            labbook.roll_back(self._project, snap)
+            QMessageBox.information(self, "Lab book", str(e))
+            self._show_gel_link(row)
+            return
+        if changed and not self._commit(snap):
+            self._show_gel_link(row)
+            self.gel_box.mark_unsaved()
+            return
+        self._show_gel_link(row)
+        self.gels_page.reload()
+
+    def _resolve_gel_conflict(self) -> None:
+        """Remove one of a row's duplicate gel links, chosen by the user."""
+        row = self._current_probe_row()
+        if row is None or not row["gel_conflict"]:
+            return
+        lab_book = self._project.lab_book
+        links = labbook.find_gel_links(lab_book, row["blot_id"], row["channel_index"])
+        choices = [f"record {i}: {labbook.gel_link_summary(lab_book, link)}"
+                   for i, link in enumerate(links, start=1)]
+        position = self.pick_record_to_remove(row["label"], choices)
+        if position is None or not self._may_edit():
+            return
+        snap = self._snapshot()
+        labbook.remove_gel_link(self._project, row["blot_id"], row["channel_index"], position,
+                                timestamp_utc=_now())
+        self._commit(snap)
+        self._reload_probe_list()
+        self.gels_page.reload()
+        self._apply_read_only()
 
     def conflict_message(self, row, records) -> str:
         lab_book = self._project.lab_book

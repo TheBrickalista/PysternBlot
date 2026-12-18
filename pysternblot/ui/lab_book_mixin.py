@@ -95,6 +95,25 @@ class _LabBookMixin:
             return False
         return True
 
+    def lab_book_legend_suggestions(self) -> list[str]:
+        """The Legend tab's menu list (lane values and category names)."""
+        return self._get_legend_suggestions()
+
+    def lab_book_add_legend_suggestion(self, text: str) -> None:
+        self._add_legend_suggestion(text)
+
+    def lab_book_marker_sets(self) -> list[tuple[str, str]]:
+        """(id, name) of the marker sets a ladder lane can name: the
+        project's, then the library's not already listed."""
+        out, seen = [], set()
+        project_sets = self.current_project.marker_sets if self.current_project else []
+        library = getattr(self, "marker_set_library", None)
+        for m in (*project_sets, *(library.items if library is not None else [])):
+            if m.id not in seen:
+                seen.add(m.id)
+                out.append((m.id, m.name))
+        return out
+
     def lab_book_add_antibody_suggestion(self, name: str) -> None:
         self._add_antibody_name_suggestion(name)
 

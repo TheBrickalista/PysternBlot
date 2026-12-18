@@ -24,6 +24,20 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   for the same blot or channel (from an edited `project.json`) are listed in
   the integrity report and shown as a conflict: the row cannot be edited
   until you remove one of them; nothing is resolved automatically.
+- **Lab book → Gels**: one loading plan per gel, starting with the legend's
+  row labels as its categories. Lanes (1–50) with sample and one value per
+  category (both picked from the Legend tab's menu list), volume, protein, ladder and marker set, and a note; a
+  drawing of the gel with each linked blot's lanes as a bracket you can drag;
+  fill down over a selected run. Categories can be reordered or renamed
+  (values kept); removing one, or lanes holding something, asks first. A gel
+  cannot be removed while a blot, a channel or a note points to it.
+- **Lab book → Blots & channels**: each blot or NIR channel can be linked to
+  a gel and the lanes its crop shows (by default matching the legend's lane
+  count, with a warning when they differ). A channel inherits its blot's link
+  unless it has its own: Set for this channel copies the blot's link to edit
+  on its own, Use the blot's link goes back to it. When linked, Amount loaded shows the plan's amounts
+  instead of the typed text, which is kept. A ladder lane whose marker set
+  differs from a linked blot's ladder is reported, never changed.
 - **Lab book → Notes**: dated notes linked to a blot, NIR channel or gel.
   Notes are append-only: **Correct…** adds a new version ("v2, corrects v1"),
   **Withdraw…** adds one with no text, and **History** shows every version.

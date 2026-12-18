@@ -67,6 +67,7 @@ from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene
 from .image_utils import crop_window_source_corners, displayed_source_mask
 from .integrity import _levels_clipping_line, _saturation_crop_message
 from .journal_instructions import GREEK_NAMES
+from .labbook import lane_reference_rows
 from .models import Blot, BlotChannel, DisplaySettings, Project
 from .render import (
     NATURAL,
@@ -394,11 +395,10 @@ def legend_has_rows(project: Project) -> bool:
 
 def _lane_reference_rows(project: Project) -> list:
     """The rows whose cells sit one per lane (render.draw_legend_into_scene):
-    every lower row, else the last upper row."""
-    legend = project.panel.legend
-    if legend.lower_rows:
-        return list(legend.lower_rows)
-    return [legend.upper_rows[-1]] if legend.upper_rows else []
+    every lower row, else the last upper row. The rule lives in
+    labbook.lane_reference_rows (Qt-free), shared with the lab book's lane
+    count."""
+    return lane_reference_rows(project.panel.legend)
 
 
 def _lane_label_widths(project: Project) -> list[tuple[float, int]]:

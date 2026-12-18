@@ -64,6 +64,24 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   integrity report gives each gel link's comparison. Blots & channels
   numbers blots of one kind (ECL, or NIR) that share a name ("Blot 1 · Protein", "Blot 2
   · Protein · ch0").
+- **Lab book: loading order on original-data pages.** When at least one
+  figure row is linked to a loading plan, the **Blot transparency** and
+  **Original data for journals** dialogs offer **Lane labels on the pages**:
+  **Figure legend (figure lanes only)** (the default, chosen afresh for each
+  export: pages as before), **Figure legend + other gel lanes marked X**,
+  **Loading plan, figure lanes only** and **Loading plan, all gel lanes**
+  (figure lanes in [ ]). The last three add one text line under each linked
+  row's membrane ("Gel 1, lanes 1 and 6–10: X (not in the figure)"), a
+  **Loading plans** list on the transparency cover, a line per row in the
+  EMBO README and a mention in the journal's instructions; the drawn legend
+  is unchanged and unlinked rows print as before. A NIR channel without its
+  own link uses its blot's. Lanes are named by sample, else by their
+  category values, with µg and µL; lane notes and lab-book notes never reach
+  the pages. A hint under a lane's **Note** says that it is included in the
+  integrity report and the log, and points to the Notes page for private
+  remarks. With the PLOS profile, a hint points to the X option. The
+  choice is recorded with every file of the export (`lane_labels`). Row
+  labels in the Lab book's legend comparison are now quoted “siRNA”.
 - **Lab book → Notes**: dated notes linked to a blot, NIR channel or gel.
   Notes are append-only: **Correct…** adds a new version ("v2, corrects v1"),
   **Withdraw…** adds one with no text, and **History** shows every version.
@@ -102,6 +120,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   tamper-proof. Without a lab book the section is `{"present": false}` and
   the HTML report is unchanged apart from the schema name, which also appears
   on the Blot transparency cover page.
+  Per figure row, `lab_book.figure_rows` gives the gel link in effect
+  (`inherited` when a NIR channel uses its blot's), and each gel link's
+  `compared_rows` gives the legend row each category is compared with.
 - Renumbering duplicate NIR channel numbers (offered when such a project is
   opened) now also moves the channels' lab-book records to the new numbers,
   recorded as one more log entry. A record on a shared number follows the

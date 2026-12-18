@@ -68,6 +68,8 @@ from .image_utils import crop_window_source_corners, displayed_source_mask
 from .integrity import _levels_clipping_line, _saturation_crop_message
 from .journal_instructions import GREEK_NAMES
 from .labbook import lane_reference_rows
+from .loading_order import FIGURE_LEGEND, figure_row_records, report_gel, row_line
+from .loading_order import cover_lines as loading_plan_cover_lines
 from .models import Blot, BlotChannel, DisplaySettings, Project
 from .render import (
     NATURAL,
@@ -113,6 +115,11 @@ class TransparencyRow:
     channel: BlotChannel | None
     record: dict[str, Any]          # the ECL blot record, or the channel record
     blot_record: dict[str, Any]
+    # The report's lab_book figure_rows gel link of the row (inherited from
+    # the blot for a NIR channel without its own) and its gel record; None
+    # without a link or lab book.
+    gel_link: dict[str, Any] | None = None
+    gel: dict[str, Any] | None = None
 
 
 def blot_name(blot) -> str:
@@ -134,6 +141,8 @@ def channel_name(ch_record_or_channel) -> str:
 def figure_rows(project: Project, report: dict[str, Any]) -> list[TransparencyRow]:
     rows = _render_rows(project)
     records = {r["blot_id"]: r for r in report["blots"]}
+    links = {(r["blot_id"], r["channel_index"]): r.get("gel_link")
+             for r in figure_row_records(report)}
     out = []
     for i, (blot, ch) in enumerate(rows, start=1):
         blot_record = records[blot.id]
@@ -144,7 +153,9 @@ def figure_rows(project: Project, report: dict[str, Any]) -> list[TransparencyRo
             # project whose channels share a channel_index still pairs right.
             k = next(k for k, c in enumerate(blot.channels) if c is ch)
             record = blot_record["channels"][k]
-        out.append(TransparencyRow(i, len(rows), blot, ch, record, blot_record))
+        link = links.get((blot.id, ch.channel_index if ch is not None else None))
+        gel = report_gel(report, link["gel_id"]) if link is not None else None
+        out.append(TransparencyRow(i, len(rows), blot, ch, record, blot_record, link, gel))
     return out
 
 
@@ -525,8 +536,12 @@ def capture_line(src: dict[str, Any]) -> str | None:
     return "Captured with: " + ", ".join(parts) if parts else None
 
 
-def row_footer(row: TransparencyRow) -> list[tuple[str, str]]:
-    """(style, text) lines: style is "text", "mono", "warn" or "lossy"."""
+def row_footer(row: TransparencyRow,
+               loading_order: str = FIGURE_LEGEND) -> list[tuple[str, str]]:
+    """(style, text) lines: style is "text", "mono", "warn" or "lossy".
+    loading_order (loading_order.CHOICES): after the crop line, the row's
+    loading-order line, for a row with a gel link and a choice other than
+    the default (exactly 1.5.0's lines otherwise)."""
     rec, br = row.record, row.blot_record
     src = rec["source_image"]
     if row.channel is not None:
@@ -549,6 +564,9 @@ def row_footer(row: TransparencyRow) -> list[tuple[str, str]]:
                 + f" · Levels: {d.black}–{d.white}, γ={_fmt_num(d.gamma)}"
                 + (", inverted" if d.invert else ""))
     lines.append(("text", geometry))
+    plan = row_line(loading_order, row.gel_link, row.gel)
+    if plan:
+        lines.append(("text", plan))
     _sev, sat_message = _saturation_crop_message(src.get("saturation_crop_region"))
     lines.append(("warn" if _sev == "warning" else "text", f"Crop-region saturation: {sat_message}"))
     if isinstance(clipping, dict):
@@ -780,7 +798,8 @@ def _draw_view(page: _Page, view: MembraneView, box: QRectF) -> None:
 
 def _draw_row_page(page: _Page, row: TransparencyRow, views: list[MembraneView],
                    figure_reference: str | None,
-                   extra_footer: list[tuple[str, str]] | None = None) -> None:
+                   extra_footer: list[tuple[str, str]] | None = None,
+                   loading_order: str = FIGURE_LEGEND) -> None:
     line1, line2 = row_header(row, figure_reference)
     page.line(line1, page.font(11.0, bold=True), gap=3)
     page.line(line2, page.font(8.5), gap=5)
@@ -788,7 +807,7 @@ def _draw_row_page(page: _Page, row: TransparencyRow, views: list[MembraneView],
     page.p.drawLine(QPointF(page.left, page.y), QPointF(page.right, page.y))
     page.y += 8
 
-    footer = row_footer(row) + list(extra_footer or [])
+    footer = row_footer(row, loading_order) + list(extra_footer or [])
     width = page.right - page.left
     heights = [page.text_height(t, _line_font(page, s), width, wrap=s != "mono") + 1.5 for s, t in footer]
     footer_top = page.height - MARGIN_PT - sum(heights)
@@ -810,7 +829,8 @@ def _draw_row_page(page: _Page, row: TransparencyRow, views: list[MembraneView],
 def _cover_lines(report: dict[str, Any], rows: list[TransparencyRow], excluded: list[str],
                  figure_reference: str | None, report_json_name: str,
                  report_json_sha256: str, exported_utc: str,
-                 no_markers: list[int], cover_pages: int) -> list[tuple[str, str]]:
+                 no_markers: list[int], cover_pages: int,
+                 loading_order: str = FIGURE_LEGEND) -> list[tuple[str, str]]:
     lines = [
         ("h2", f"Figure reference: {figure_reference or 'not set'}"),
         ("text", f"Project: {report['project']['name']}"),
@@ -835,6 +855,9 @@ def _cover_lines(report: dict[str, Any], rows: list[TransparencyRow], excluded: 
             cname = channel_name(rec)
             text += f" · ch{rec['channel_index']}" + (f" · {cname}" if cname else "")
         lines.append(("text", text))
+    plans = loading_plan_cover_lines(loading_order, report)
+    if plans:
+        lines += [("gap", ""), ("h3", "Loading plans")] + [("text", t) for t in plans]
     lines += [("gap", ""), ("h3", "Not in the figure (no page)")]
     lines += [("text", e) for e in excluded] or [("text", "None.")]
     warnings = []
@@ -858,10 +881,12 @@ def write_blot_transparency_pdf(
     report_json_name: str,
     report_json_sha256: str,
     exported_utc: str,
+    loading_order: str = FIGURE_LEGEND,
 ) -> int:
     """Write the blot transparency PDF; return its page count. The cover,
     then one page per figure row. Raises ValueError with no rows, OSError if
-    the file cannot be written."""
+    the file cannot be written. loading_order: the lane-label choice
+    (loading_order.CHOICES; the default prints exactly as 1.5.0)."""
     rows = figure_rows(project, report)
     if not rows:
         raise ValueError("No blot or channel is included in the final figure.")
@@ -886,7 +911,7 @@ def write_blot_transparency_pdf(
         used = 1
         for style, text in _cover_lines(report, rows, excluded, figure_reference,
                                         report_json_name, report_json_sha256, exported_utc,
-                                        no_markers, cover_pages):
+                                        no_markers, cover_pages, loading_order):
             if style == "gap":
                 page.y += 6
                 continue
@@ -910,7 +935,7 @@ def write_blot_transparency_pdf(
             writer.newPage()
             pages += 1
             _draw_row_page(_Page(painter, writer, width, height, family=family),
-                           row, views, figure_reference)
+                           row, views, figure_reference, loading_order=loading_order)
     finally:
         painter.end()
     return pages
@@ -1024,7 +1049,7 @@ def _tiff_canvas(width: int, height: int) -> QImage:
 
 def tiff_page_scale(row: TransparencyRow, views: list[MembraneView],
                     figure_reference: str | None, extra: list[tuple[str, str]],
-                    family: str) -> float:
+                    family: str, loading_order: str = FIGURE_LEGEND) -> float:
     """Device pixels per pt that put every view's image on the page at one
     device pixel per image pixel: the inverse of the smallest scale the PDF
     page fits a view at (the views then share that scale)."""
@@ -1033,7 +1058,7 @@ def tiff_page_scale(row: TransparencyRow, views: list[MembraneView],
     painter = _begin(scratch, "the annotated TIFF", "TIFF")
     page = _Page(painter, scratch, width, height, family=family)
     try:
-        _draw_row_page(page, row, views, figure_reference, extra)
+        _draw_row_page(page, row, views, figure_reference, extra, loading_order)
     finally:
         painter.end()
     return 1.0 / min(page.scales)
@@ -1041,14 +1066,14 @@ def tiff_page_scale(row: TransparencyRow, views: list[MembraneView],
 
 def _write_row_tiff(path: Path, row: TransparencyRow, views: list[MembraneView],
                     figure_reference: str | None, extra: list[tuple[str, str]],
-                    family: str) -> list[QPoint]:
+                    family: str, loading_order: str = FIGURE_LEGEND) -> list[QPoint]:
     """The row's page as an RGB TIFF (LZW): the PDF page's layout, scaled so
     that each membrane image falls on one device pixel per image pixel (no
     resampling); text, lines and margins keep the page's proportions. Its
     resolution makes it print at the PDF's A4 size. Raises ValueError when a
     side would exceed TIFF_MAX_PX, OSError when it cannot be written.
     Returns where each view's image is, in TIFF pixels (top-left)."""
-    k = tiff_page_scale(row, views, figure_reference, extra, family)
+    k = tiff_page_scale(row, views, figure_reference, extra, family, loading_order)
     width, height = _a4_landscape_pt()
     w_px, h_px = round(width * k), round(height * k)
     if max(w_px, h_px) > TIFF_MAX_PX:
@@ -1061,7 +1086,7 @@ def _write_row_tiff(path: Path, row: TransparencyRow, views: list[MembraneView],
         painter.scale(k, k)
         page = _Page(painter, image, width, height, family=family)
         page.forced_scale, page.snap = 1.0 / k, k
-        _draw_row_page(page, row, views, figure_reference, extra)
+        _draw_row_page(page, row, views, figure_reference, extra, loading_order)
     finally:
         painter.end()
     placed = list(page.placed)
@@ -1094,6 +1119,7 @@ def write_row_pages(
     stems: list[str] | None = None,
     svg: bool = True,
     tiff: bool = False,
+    loading_order: str = FIGURE_LEGEND,
 ) -> list[RowPage]:
     """One PDF and one SVG per figure row, named row_page_stem(base, row)
     (or `stems`, one per row; then `base` is unused); without the SVG when
@@ -1101,7 +1127,8 @@ def write_row_pages(
     each the combined PDF's page for that row (same text, same views, same
     images embedded losslessly at their own pixel size) plus the line citing
     the report. Raises ValueError with no rows, OSError if a file cannot be
-    written. Display-only: logs nothing (the caller logs each file)."""
+    written. Display-only: logs nothing (the caller logs each file).
+    loading_order: as write_blot_transparency_pdf."""
     rows = figure_rows(project, report)
     if not rows:
         raise ValueError("No blot or channel is included in the final figure.")
@@ -1124,14 +1151,16 @@ def write_row_pages(
         size = writer.pageLayout().fullRectPoints()
         try:
             _draw_row_page(_Page(painter, writer, float(size.width()), float(size.height()),
-                                 family=family), row, views, figure_reference, extra)
+                                 family=family), row, views, figure_reference, extra,
+                           loading_order)
         finally:
             painter.end()
 
         tiff_path = None
         if tiff:
             tiff_path = folder / f"{stem}.tif"
-            _write_row_tiff(tiff_path, row, views, figure_reference, extra, family)
+            _write_row_tiff(tiff_path, row, views, figure_reference, extra, family,
+                            loading_order)
         if not svg:
             out.append(RowPage(row, pdf, None, tiff_path))
             continue
@@ -1146,7 +1175,7 @@ def write_row_pages(
         painter = _begin(generator, svg_path, "SVG")
         try:
             _draw_row_page(_Page(painter, generator, width, height, family=family),
-                           row, views, figure_reference, extra)
+                           row, views, figure_reference, extra, loading_order)
         finally:
             painter.end()
         if not svg_path.is_file():

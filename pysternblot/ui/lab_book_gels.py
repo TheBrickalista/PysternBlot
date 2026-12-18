@@ -54,6 +54,8 @@ from .lab_book_forms import UNSAVED_TIP, blot_label, channel_label, mnemonic_tex
 from .widgets import EditableHistoryCombo
 
 SAMPLE_HINT = "Printed on original-data pages and exports. For patient samples, use codes."
+NOTE_HINT = ("Included in the integrity report and the log. For private remarks, "
+             "use a lab-book note (Notes page).")
 NO_GEL = "(no gel)"
 NO_CATEGORIES_HINT = ("No categories yet. Add rows in the Legend tab, "
                       "or use Edit categories…")
@@ -331,6 +333,10 @@ class LaneEditor(QWidget):
         self.note.setPlaceholderText("short, e.g. empty, omitted")
         self.note.editingFinished.connect(lambda: self._emit_field("note"))
         amounts.addRow("Note", self.note)
+        self.note_hint = QLabel(NOTE_HINT)
+        self.note_hint.setWordWrap(True)
+        self.note_hint.setStyleSheet("color: #6b7280; font-size: 10px;")
+        amounts.addRow("", self.note_hint)
         self._widgets = {"sample": self.sample, "volume_ul": self.volume_ul,
                          "protein_ug": self.protein_ug, "ladder": self.ladder,
                          "marker_set_id": self.marker_set, "note": self.note}

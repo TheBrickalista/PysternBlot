@@ -72,12 +72,12 @@ def test_gel_box_check_and_show_differences(qapp, tmp_path):
     box = tab.gel_box
     assert box.check().status == labbook.DIFFERS
     assert box.check_label.text() == ("Differs from the legend in lane 3 (siRNA).\n"
-                                      "Rows compared: siRNA: lower row 1 'siRNA'.")
+                                      "Rows compared: siRNA: lower row 1 “siRNA”.")
     assert box.diff_btn.isVisibleTo(box) and not box.diff_view.isVisibleTo(box)
     box.diff_btn.click()
     assert box.diff_view.isVisibleTo(box) and box.diff_btn.text() == "Hide differences"
     assert box.diff_view.text().splitlines() == [
-        "Rows compared: siRNA: lower row 1 'siRNA'.",
+        "Rows compared: siRNA: lower row 1 “siRNA”.",
         "Lane 3 (legend lane 2), siRNA: plan “siKD”, legend “X”"]
     assert box.fill_legend_btn.isEnabled() and box.fill_plan_btn.isEnabled()
     # A NIR channel inheriting its blot's link shows that link's check.
@@ -94,14 +94,14 @@ def test_gel_box_lane_count_states_the_mapping(qapp, tmp_path):
     box = tab.gel_box
     assert box.check().status == labbook.LANE_COUNT
     assert box.check_label.text() == ("The figure shows 3 lanes, the range covers 4.\n"
-                                      "Rows compared: siRNA: lower row 1 'siRNA'.")
+                                      "Rows compared: siRNA: lower row 1 “siRNA”.")
     assert not box.diff_btn.isVisibleTo(box)                           # nothing differs
     project.panel.legend.lower_rows[0].cells = ["siCtrl", "x", "siKD"]
     tab.reload()
     box.diff_btn.setChecked(True)
     assert box.diff_view.text().splitlines() == [
         "Compared: the first 3 lanes (legend lane i ↔ gel lane first + i − 1).",
-        "Rows compared: siRNA: lower row 1 'siRNA'.",
+        "Rows compared: siRNA: lower row 1 “siRNA”.",
         "Lane 3 (legend lane 2), siRNA: plan “siKD”, legend “x”"]
 
 
@@ -115,7 +115,7 @@ def test_gel_box_names_the_rows_compared_and_stored_choices(qapp, tmp_path):
     tab, _ = _tab(tmp_path, project)
     box = tab.gel_box
     assert box.check_label.text().splitlines()[1] == (
-        "Rows compared: siRNA: lower row 1 'siRNA'; "
+        "Rows compared: siRNA: lower row 1 “siRNA”; "
         "Sample: upper row 1 (unlabelled) (stored choice).")
     box.diff_btn.setChecked(True)
     assert box.diff_view.text().splitlines()[0] == box.check_label.text().splitlines()[1]
@@ -128,7 +128,7 @@ def test_gel_box_names_the_rows_compared_and_stored_choices(qapp, tmp_path):
     with patch.object(tab, "run_fill_dialog", side_effect=look):
         box.fill_legend_btn.click()
     assert seen == {"Sample": "Upper row 1 (unlabelled) (stored choice)",
-                    "siRNA": "Lower row 1 'siRNA', lane row"}
+                    "siRNA": "Lower row 1 “siRNA”, lane row"}
 
 
 def test_gel_box_without_link_shows_no_check(qapp, tmp_path):
@@ -237,7 +237,7 @@ def test_fill_legend_from_the_tab_one_entry(qapp, tmp_path):
     assert host.saves == 1 and host.replaced == 1 and host.flushed == 1
     assert project.panel.legend.lower_rows[0].cells == ["siCtrl", "siKD", "siKD", "siCtrl"]
     assert tab.gel_box.check_label.text() == ("Matches the legend.\n"
-                                              "Rows compared: siRNA: lower row 1 'siRNA'.")
+                                              "Rows compared: siRNA: lower row 1 “siRNA”.")
 
 
 def test_fill_plan_from_the_tab_one_entry(qapp, tmp_path):

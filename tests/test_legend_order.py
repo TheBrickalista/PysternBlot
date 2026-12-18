@@ -107,14 +107,14 @@ def test_lane_note_only_when_the_lane_row_changes():
     project = _project(_grouped())
     assert _reorder(project, "upper", 0, 1).lane_note is None     # Title below Cond.
     result = _reorder(project, "upper", 2, 1)                       # the lane row moves up
-    assert result.lane_note == "The figure's lanes now follow upper row 3 'Title'."
+    assert result.lane_note == "The figure's lanes now follow upper row 3 “Title”."
     mixed = _project(LegendSettings(upper_rows=[_row("T", ["t"])], lower_rows=[
         _row("siRNA", ["a", "b"]), _row("Dose", ["1", "2"]), _row("", ["x", "y"])]))
     assert _reorder(mixed, "lower", 1, 2).lane_note is None
     assert _reorder(mixed, "lower", 0, 1).lane_note == (
         "The figure's lanes now follow lower row 1 (unlabelled).")
     result = _reorder(mixed, "lower", 1, 0)
-    assert result.lane_note == "The figure's lanes now follow lower row 1 'siRNA'."
+    assert result.lane_note == "The figure's lanes now follow lower row 1 “siRNA”."
     assert _reorder(mixed, "upper", 0, 0) is None
 
 
@@ -137,10 +137,10 @@ def test_a_label_row_moved_below_its_rows_is_allowed_with_a_warning():
     n = len(project.operation_log)
     result = _reorder(project, "upper", 1, 2)               # Cond. below the lane row
     assert [r.left for r in project.panel.legend.upper_rows] == ["Title", "", "Cond."]
-    assert result.lane_note == "The figure's lanes now follow upper row 3 'Cond.'."
+    assert result.lane_note == "The figure's lanes now follow upper row 3 “Cond.”."
     assert result.group_warnings == (
-        "Group 1 of upper row 3 'Cond.' no longer labels lanes 1–2 of upper row 2 (unlabelled).",
-        "Group 2 of upper row 3 'Cond.' no longer labels lanes 3–4 of upper row 2 (unlabelled).")
+        "Group 1 of upper row 3 “Cond.” no longer labels lanes 1–2 of upper row 2 (unlabelled).",
+        "Group 2 of upper row 3 “Cond.” no longer labels lanes 3–4 of upper row 2 (unlabelled).")
     assert result.notes == (result.lane_note, *result.group_warnings)
     (entry,) = project.operation_log[n:]
     assert entry.note == " ".join(result.group_warnings)
@@ -158,7 +158,7 @@ def test_a_nested_parent_chain_reordered_is_allowed_with_a_warning():
     result = _reorder(project, "upper", 0, 1)                # Top below Mid
     assert result.lane_note is None
     assert result.group_warnings == (
-        "Group 1 of upper row 2 'Top' no longer labels upper row 1 'Mid' (Parent # 1).",)
+        "Group 1 of upper row 2 “Top” no longer labels upper row 1 “Mid” (Parent # 1).",)
     assert project.operation_log[-1].note == result.group_warnings[0]
 
 

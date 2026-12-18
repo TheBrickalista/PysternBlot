@@ -169,6 +169,30 @@ embedded at full resolution without compression loss.
 Blots and channels excluded from the final figure get no page. Files that
 already exist in the folder are replaced only after you confirm.
 
+#### Lane labels on the pages
+
+When at least one figure row is linked to a loading plan in the
+[Lab book](lab-book.md), this dialog and **Original data for journals**
+offer **Lane labels on the pages**, for this export only:
+
+- **Figure legend (figure lanes only)**, the default: the pages are as
+  without a lab book;
+- **Figure legend + other gel lanes marked X**: a line under the membrane
+  names the gel lanes that are not in the figure, e.g. "Gel 1, lanes 1 and
+  6–10: X (not in the figure)";
+- **Loading plan, figure lanes only**: the figure's lanes as the plan
+  names them, e.g. "Loading plan, Gel 1, lanes 2–5 (in the figure): 2 siCtrl,
+  20 µg · 3 siKD, 20 µg · …";
+- **Loading plan, all gel lanes**: every lane of the gel, the figure's lanes
+  in [ ].
+
+The line is text under the membrane, after the crop; the drawn legend and
+the membrane are unchanged, and rows without a link print as before. The
+cover page lists the plans used and the rows each applies to. With
+**PLOS**, which asks for lanes not in the figure to be marked with an X,
+the dialog points to the second option. The choice is recorded with every
+file of the export (`lane_labels` in the log).
+
 ### Original data for journals
 
 Journals ask for the original, uncropped blots behind a figure in different
@@ -232,8 +256,9 @@ are (e.g. `western GAPDH`, else the antibody, else `western row 2`):
   margins scaled to match; it prints at A4 size;
 
 and a `README.txt` for the journal: the figure reference and, for each file,
-the assay, protein, antibody, original file name, SHA-256, the crop and the
-capture line. The combined PDF, the report and the how-to-assemble file stay
+the assay, protein, antibody, original file name, SHA-256, the crop, the
+capture line and, with a lane-labels option other than the default, the
+row's loading-order line. The combined PDF, the report and the how-to-assemble file stay
 next to the figure folder, outside the zip. Put the other panels' folders
 into the figure folder, then zip it (`Figure 2.zip`).
 

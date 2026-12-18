@@ -47,10 +47,10 @@ A move can change what the figure looks like beyond the order:
 
 - When the row that sets the figure's lanes changes (the last upper row, or
   the first lower row when there are lower rows), an amber note on the moved
-  row says so: "The figure's lanes now follow upper row 3 'Cond.'."
+  row says so: "The figure's lanes now follow upper row 3 “Cond.”."
 - When a group no longer labels the cells it did (see below: a label row
   moved below the rows it labels, or a row of a Parent # chain moved), the
-  note names each one: "Group 1 of upper row 3 'Cond.' no longer labels
+  note names each one: "Group 1 of upper row 3 “Cond.” no longer labels
   lanes 1–2 of upper row 2 (unlabelled)." The move is kept; move the row
   back, or adjust the numbers, to restore it.
 

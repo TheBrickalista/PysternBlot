@@ -470,8 +470,8 @@ files" table.
 ### Blot transparency PDF (`transparency.py`)
 
 `write_blot_transparency_pdf()` writes a cover page and one page per figure
-row (`render._render_rows`: included ECL blots, included NIR channels, in
-`layout.order`). Every printed value comes from the integrity report passed
+row (`panel_rows.render_rows`, Qt-free, which `render._render_rows`
+returns: included ECL blots, included NIR channels, in `layout.order`). Every printed value comes from the integrity report passed
 in (`figure_rows()` pairs each row with its blot or channel record, channels
 by position); `excluded_items()` names what has no row. The export
 (`_ExportMixin.export_blot_transparency`, dialog `ui/transparency_dialog.py`)
@@ -481,6 +481,22 @@ optionally the included rows' sources (`_export_source_rows`, shared with
 **Export All Source Files**). Each file gets `export_generated` with its hash
 (formats `integrity_report_json`, `integrity_report_html`,
 `blot_transparency_pdf`), then a save.
+
+**Lane labels** (`loading_order.py`, Qt-free, 1.6.0): when a figure row has
+a gel link (`_figure_rows_linked`, via `effective_gel_link`), the
+transparency and journal dialogs get `lane_labels=True` and show a combo
+(`figure_legend` default, never remembered; `x_marks`, `figure_lanes`,
+`all_lanes`). Without a link the dialogs are built and called as in 1.5.0.
+`row_footer(row, loading_order)` adds `row_line()` after the crop line, for
+rows whose report record (`lab_book.figure_rows`) has a `gel_link`; the gel's
+lanes come from `lab_book.gels` in the same report, never from the project.
+`_cover_lines` adds a *Loading plans* list (`cover_lines`). The drawn legend
+is not touched. Every `export_generated` entry of the export carries
+`lane_labels`; the journal README rows get the same line
+(`ReadmeRow.loading_order`), and `OnPages.loading_order` /
+`loading_order_some` add it to the instructions' "On these pages" sentence.
+Lane notes and note text are never read. `tests/data/lab_book_pages_golden.json`
+(1.5.0's texts) pins the default output.
 
 Each page shows the figure view (`build_provenance_scene` as the app shows
 it) and, when `RowDisplay.needs_as_acquired` (levels not 0..full scale with
@@ -578,6 +594,10 @@ written).
   hashes*).
 - **Report:** `lab_book_report()` copies named fields only, so a newer app's
   unknown fields, note text and salts never reach a report.
+  `figure_rows` gives, per figure row (`panel_rows.render_rows`), the
+  effective gel link and `inherited`; each `gel_links` record has
+  `compared_rows` (`assign_rows`: the legend row per category, `stored` when
+  it is the link's own choice; null when the gel is missing).
 - **Methods records:** `copy_from_library()` copies one library entry under a
   new project id with `origin` (`library_entry_id`, `copied_utc`,
   `library_sha256` = `library_entry_sha256()`), logged

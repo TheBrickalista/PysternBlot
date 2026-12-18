@@ -91,6 +91,35 @@ def test_add_gel_one_entry_with_the_whole_plan():
             labbook.add_gel(project, timestamp_utc=T1, n_lanes=n)
 
 
+def test_new_gel_categories_from_the_legend_rows():
+    """Left labels of upper then lower rows, in order, trimmed; blanks and
+    case-insensitive duplicates skipped; logged in the same gel_plan_added."""
+    project = make_project([_blot("b1")])
+    project.panel.legend = LegendSettings(
+        upper_rows=[LegendRow(left="  Treatment "), LegendRow(left=""), LegendRow(left="siRNA")],
+        lower_rows=[LegendRow(left="SIRNA"), LegendRow(left="   "), LegendRow(left="Time & dose"),
+                    LegendRow(left="treatment")])
+    assert labbook.legend_categories(project.panel.legend) == [
+        "Treatment", "siRNA", "Time & dose"]
+    gel = labbook.add_gel(project, timestamp_utc=T0, n_lanes=3)
+    assert gel.categories == ["Treatment", "siRNA", "Time & dose"]
+    assert all(lane.values == ["", "", ""] for lane in gel.lanes)
+    assert _ops(project) == ["lab_book_created", "gel_plan_added"]
+    entry = project.operation_log[-1]
+    assert entry.new_value["categories"] == ["Treatment", "siRNA", "Time & dose"]
+    assert entry.new_value == gel.model_dump(mode="json")
+    assert verify_log_chain(project).status == "ok"
+    # The plan's values, not the legend: a later legend edit leaves it alone.
+    project.panel.legend.upper_rows[0].left = "Drug"
+    assert gel.categories[0] == "Treatment"
+
+
+def test_new_gel_without_legend_rows_has_no_categories():
+    project = make_project([_blot("b1")])
+    assert labbook.add_gel(project, timestamp_utc=T0).categories == []
+    assert project.operation_log[-1].new_value["categories"] == []
+
+
 def test_rename_and_preset_one_entry_each():
     project = _project()
     gel = _gel(project)

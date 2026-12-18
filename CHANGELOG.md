@@ -24,9 +24,9 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   for the same blot or channel (from an edited `project.json`) are listed in
   the integrity report and shown as a conflict: the row cannot be edited
   until you remove one of them; nothing is resolved automatically.
-- **Lab book → Gels**: one loading plan per gel. Lanes (1–50) with sample,
-  one value per category (the legend's row labels, picked from the Legend
-  tab's menu list), volume, protein, ladder and marker set, and a note; a
+- **Lab book → Gels**: one loading plan per gel, starting with the legend's
+  row labels as its categories. Lanes (1–50) with sample and one value per
+  category (both picked from the Legend tab's menu list), volume, protein, ladder and marker set, and a note; a
   drawing of the gel with each linked blot's lanes as a bracket you can drag;
   fill down over a selected run. Categories can be reordered or renamed
   (values kept); removing one, or lanes holding something, asks first. A gel

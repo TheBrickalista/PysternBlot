@@ -18,7 +18,12 @@ from test_lab_book import T0, _blot, make_project
 from pysternblot import labbook
 from pysternblot.models import BlotChannel, GelLink, LegendRow, LegendSettings
 from pysternblot.storage import Workspace
-from pysternblot.ui.lab_book_gels import SAMPLE_HINT, CategoriesDialog, GelsPage
+from pysternblot.ui.lab_book_gels import (
+    NO_CATEGORIES_HINT,
+    SAMPLE_HINT,
+    CategoriesDialog,
+    GelsPage,
+)
 from pysternblot.ui.lab_book_tab import LabBookTab
 
 
@@ -88,8 +93,12 @@ def _ops(project, since=0):
 
 
 def _commit_text(widget, text):
-    widget.setText(text)
-    widget.editingFinished.emit()
+    if hasattr(widget, "lineEdit"):                       # an editable combo
+        widget.setCurrentText(text)
+        widget.lineEdit().editingFinished.emit()
+    else:
+        widget.setText(text)
+        widget.editingFinished.emit()
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +232,7 @@ def test_lane_fields_one_entry_each_and_the_sample_hint(qapp):
         "Printed on original-data pages and exports. For patient samples, use codes.")
     n = len(project.operation_log)
     _commit_text(editor.sample, "HeLa #3")
-    editor.sample.editingFinished.emit()                  # unchanged: nothing more
+    editor.sample.lineEdit().editingFinished.emit()       # unchanged: nothing more
     combo = editor.category_widgets["siRNA"]
     combo.setCurrentText("siNEW")
     combo.committed.emit("siNEW")
@@ -316,9 +325,9 @@ def test_read_only_page(qapp):
     assert not page.new_btn.isEnabled() and not page.rename_btn.isEnabled()
     assert not page.remove_btn.isEnabled() and not page.lanes_spin.isEnabled()
     assert not page.categories_btn.isEnabled() and not page.preset_combo.isEnabled()
-    assert page.lane_editor.sample.isReadOnly() and not page.mockup._editable
+    assert not page.lane_editor.sample.isEnabled() and not page.mockup._editable
     page._new_gel()
-    page.lane_editor.sample.setText("x")
+    page.lane_editor.sample.setCurrentText("x")
     page.lane_editor._emit_field("sample")
     page.mockup.range_changed.emit(("b1", None), 1, 2)
     page.fill_down(field="sample")
@@ -337,7 +346,7 @@ def test_failed_save_rolls_back_a_plan_edit(qapp):
     _commit_text(page.lane_editor.sample, "Not saved")
     assert project.lab_book.model_dump(mode="json") == before
     assert len(project.operation_log) == n
-    assert page.lane_editor.sample.text() == "Not saved"
+    assert page.lane_editor.sample.currentText() == "Not saved"
     assert page.lane_editor.is_unsaved("sample")
     assert page.mockup._lanes[1]["label"] == ""
     assert page.gel().lanes[1].sample == ""             # the rolled-back plan
@@ -588,3 +597,89 @@ def test_channel_own_link_and_back_to_the_blots(qapp, tmp_path):
     assert inherited and (link.first_lane, link.last_lane) == (2, 9)
     assert box.link()[1] and not box.blot_btn.isVisibleTo(box)
     assert labbook.find_gel_link(project.lab_book, "n1", None).last_lane == 9
+
+
+# ---------------------------------------------------------------------------
+# Ampersands, legend categories, the Sample list, the no-categories hint
+# ---------------------------------------------------------------------------
+
+def _shown(text: str) -> str:
+    """What Qt shows for a mnemonic text: && is a literal &, a single &
+    marks the shortcut letter and is not shown."""
+    return text.replace("&&", "\0").replace("&", "").replace("\0", "&")
+
+
+def test_ampersands_are_shown(qapp, tmp_path):
+    project = _project()
+    project.panel.legend = LegendSettings(upper_rows=[LegendRow(left="Ladder & marker set")])
+    tab, _, _ = _tab(tmp_path, project)
+    shown = [_shown(tab.pages.tabText(i)) for i in range(tab.pages.count())]
+    assert shown == ["Gels", "Blots & channels", "Antibodies & methods", "Notes"]
+    page = tab.gels_page
+    page.new_btn.click()
+    assert page.gel().categories == ["Ladder & marker set"]
+    page.mockup.select(1)
+    label = page.lane_editor.categories_form.labelForField(
+        page.lane_editor.category_widgets["Ladder & marker set"])
+    assert _shown(label.text()) == "Ladder & marker set"
+    actions = [_shown(a.text()) for a in page.fill_menu.actions()]
+    assert "Ladder & marker set" in actions
+    assert page.categories_label.text() == "Categories: Ladder & marker set"   # plain label
+
+
+def test_new_gel_takes_the_legend_rows_and_the_hint_goes(qapp):
+    project = _project()
+    project.panel.legend = LegendSettings(
+        upper_rows=[LegendRow(left="Treatment")],
+        lower_rows=[LegendRow(left=" siRNA "), LegendRow(left="treatment")])
+    page, project, _ = _page(project)
+    page.new_btn.click()
+    entry = project.operation_log[-1]
+    assert entry.operation == "gel_plan_added"
+    assert entry.new_value["categories"] == ["Treatment", "siRNA"]
+    assert page.categories_label.text() == "Categories: Treatment, siRNA"
+    assert list(page.lane_editor.category_widgets) == ["Treatment", "siRNA"]
+    assert not page.categories_hint.isVisibleTo(page)
+
+
+def test_no_categories_hint(qapp):
+    project = _project()
+    project.panel.legend = LegendSettings()
+    page, project, _ = _page(project)
+    assert not page.categories_hint.isVisibleTo(page)          # no gel yet
+    page.new_btn.click()
+    assert page.gel().categories == []
+    assert page.categories_hint.isVisibleTo(page)
+    assert page.categories_hint.text() == NO_CATEGORIES_HINT == (
+        "No categories yet. Add rows in the Legend tab, or use Edit categories…")
+    layout = page.layout()
+    assert layout.indexOf(page.categories_hint) < layout.indexOf(page.lane_editor)
+    with patch.object(page, "run_categories_dialog", return_value=(["siRNA"], {})):
+        page.categories_btn.click()
+    assert page.gel().categories == ["siRNA"]
+    assert not page.categories_hint.isVisibleTo(page)
+
+
+def test_sample_is_picked_from_the_legend_menu_list(qapp):
+    page, project, host = _page()
+    gel = _with_gel(page, project)
+    page.mockup.select(2)
+    sample = page.lane_editor.sample
+    assert sample.isEditable()
+    assert [sample.itemText(i) for i in range(sample.count())] == ["siCtrl", "siKD1", "siRNA"]
+    n = len(project.operation_log)
+    sample.setCurrentIndex(1)
+    sample.activated.emit(1)                                   # picked from the list
+    sample.lineEdit().editingFinished.emit()                   # then the edit ends
+    assert _ops(project, n) == ["gel_lane_changed"]            # one entry
+    assert gel.lanes[1].sample == "siKD1"
+    _commit_text(sample, "HeLa new")                           # a new value
+    assert gel.lanes[1].sample == "HeLa new"
+    assert host.suggestions[-1] == "HeLa new"                  # added, as the Legend tab does
+    page.mockup.select(3)
+    assert "HeLa new" in [page.lane_editor.sample.itemText(i)
+                          for i in range(page.lane_editor.sample.count())]
+    page.mockup.select(2)
+    _commit_text(page.lane_editor.sample, "")                  # cleared: committed too
+    assert gel.lanes[1].sample == ""
+    assert _ops(project, n) == ["gel_lane_changed"] * 3

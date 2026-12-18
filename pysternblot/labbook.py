@@ -1049,6 +1049,20 @@ def lane_reference_rows(legend) -> list:
     return [legend.upper_rows[-1]] if legend.upper_rows else []
 
 
+def legend_categories(legend) -> list[str]:
+    """A new loading plan's categories: the left labels of the legend's
+    rows (upper, then lower), in order, trimmed, skipping blanks and
+    duplicates (case-insensitive)."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for row in [*legend.upper_rows, *legend.lower_rows]:
+        label = (row.left or "").strip()
+        if label and label.casefold() not in seen:
+            seen.add(label.casefold())
+            out.append(label)
+    return out
+
+
 def legend_lane_count(project: Project) -> int:
     """N, the lanes the figure's legend shows: the cells of its lane
     reference rows (the longest, should they differ); 0 without a legend."""
@@ -1130,14 +1144,17 @@ def _ranges(numbers: list[int]) -> str:
 
 def add_gel(project: Project, *, timestamp_utc: str, name: str | None = None,
             n_lanes: int = 10) -> GelPlan:
-    """A new loading plan with n_lanes empty lanes, logged gel_plan_added
-    with the whole plan."""
+    """A new loading plan with n_lanes empty lanes and the legend's row
+    labels as categories (legend_categories; none without legend rows),
+    logged gel_plan_added with the whole plan."""
     if not 1 <= n_lanes <= MAX_LANES:
         raise ValueError(f"A gel has 1 to {MAX_LANES} lanes.")
     lab_book = ensure_lab_book(project, timestamp_utc)
+    categories = legend_categories(project.panel.legend)
     gel = GelPlan(id=_new_gel_id(lab_book),
                   name=(name or "").strip() or f"Gel {len(lab_book.gels) + 1}",
-                  lanes=[GelLane() for _ in range(n_lanes)])
+                  categories=categories,
+                  lanes=[GelLane(values=[""] * len(categories)) for _ in range(n_lanes)])
     lab_book.gels.append(gel)
     _log_gel(project, GEL_ADDED, gel.id, "lab_book.gels", None, gel.model_dump(mode="json"),
              timestamp_utc)

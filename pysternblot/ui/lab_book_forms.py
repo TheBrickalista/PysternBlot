@@ -35,6 +35,13 @@ from PySide6.QtWidgets import (
 from ..labbook import ANTIBODY, METHOD, parse_rrid
 
 UNSAVED_TIP = "Not saved: the project is read-only"
+
+
+def mnemonic_text(text: str) -> str:
+    """text for a widget that reads & as a mnemonic marker (tab, button,
+    check box, menu action, form-row label): each literal & doubled, so it
+    shows as &."""
+    return (text or "").replace("&", "&&")
 _UNSAVED_STYLE = "border: 2px solid #d97706; background: #fffbeb;"
 _INVALID_STYLE = "border: 2px solid #dc2626;"
 

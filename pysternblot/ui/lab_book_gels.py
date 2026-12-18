@@ -15,9 +15,11 @@ field keeps its text, marked amber. Fields commit when an edit is finished,
 never per keystroke; a fill down over a selected run, a categories edit and
 a bracket drag are each one gesture, one log entry.
 
-Lane values and category names are picked from the Legend tab's menu list
-(host.lab_book_legend_suggestions), and new ones added to it, as the Legend
-tab does. The plan never writes the legend (that is PR 5's explicit fill)."""
+A new gel's categories are the left labels of the legend's rows
+(labbook.legend_categories). Lane samples, lane values and category names
+are picked from the Legend tab's menu list (host.lab_book_legend_suggestions),
+and new ones added to it, as the Legend tab does. The plan never writes the
+legend (that is PR 5's explicit fill)."""
 
 from __future__ import annotations
 
@@ -48,11 +50,13 @@ from PySide6.QtWidgets import (
 
 from .. import labbook
 from .gel_mockup import GelMockup
-from .lab_book_forms import UNSAVED_TIP, blot_label, channel_label
+from .lab_book_forms import UNSAVED_TIP, blot_label, channel_label, mnemonic_text
 from .widgets import EditableHistoryCombo
 
 SAMPLE_HINT = "Printed on original-data pages and exports. For patient samples, use codes."
 NO_GEL = "(no gel)"
+NO_CATEGORIES_HINT = ("No categories yet. Add rows in the Legend tab, "
+                      "or use Edit categories…")
 _UNSAVED_STYLE = "border: 2px solid #d97706; background: #fffbeb;"
 _INVALID_STYLE = "border: 2px solid #dc2626;"
 _WARNING_STYLE = "color: #92400e; background: #fef3c7; padding: 4px;"
@@ -283,6 +287,7 @@ class LaneEditor(QWidget):
         self._unsaved: set[str] = set()
         self._read_only = False
         self._loading = False
+        self._emitted: dict[str, Any] = {}
         self.category_widgets: dict[str, EditableHistoryCombo] = {}
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -291,9 +296,12 @@ class LaneEditor(QWidget):
         root.addWidget(self.title)
         self.form = QFormLayout()
         root.addLayout(self.form)
-        self.sample = QLineEdit()
+        # Fed by the legend's menu list, like the category values. Picking an
+        # entry or finishing an edit (cleared included) commits.
+        self.sample = EditableHistoryCombo()
         self.sample.setToolTip(SAMPLE_HINT)
-        self.sample.editingFinished.connect(lambda: self._emit_field("sample"))
+        self.sample.activated.connect(lambda _i: self._emit_field("sample"))
+        self.sample.lineEdit().editingFinished.connect(lambda: self._emit_field("sample"))
         self.form.addRow("Sample", self.sample)
         self.sample_hint = QLabel(SAMPLE_HINT)
         self.sample_hint.setWordWrap(True)
@@ -332,6 +340,7 @@ class LaneEditor(QWidget):
                  marker_sets: list[tuple[str, str]], selected: int = 1) -> None:
         """Show lane lane_number of gel (None: nothing). Clears marks."""
         self._loading = True
+        self._emitted.clear()
         try:
             while self.categories_form.rowCount():
                 self.categories_form.removeRow(0)
@@ -349,9 +358,10 @@ class LaneEditor(QWidget):
                 combo.setCurrentText(value)
                 combo.committed.connect(lambda text, c=category: self._emit_value(c, text))
                 self.category_widgets[category] = combo
-                self.categories_form.addRow(category, combo)
+                self.categories_form.addRow(mnemonic_text(category), combo)
                 self._shown[f"cat:{category}"] = value
-            self.sample.setText(lane.sample)
+            self.sample.set_items(suggestions)
+            self.sample.setCurrentText(lane.sample)
             self.volume_ul.setText("" if lane.volume_ul is None else f"{lane.volume_ul:g}")
             self.protein_ug.setText("" if lane.protein_ug is None else f"{lane.protein_ug:g}")
             self.ladder.setChecked(lane.ladder)
@@ -378,9 +388,9 @@ class LaneEditor(QWidget):
 
     def set_read_only(self, read_only: bool) -> None:
         self._read_only = read_only
-        for w in (self.sample, self.volume_ul, self.protein_ug, self.note):
+        for w in (self.volume_ul, self.protein_ug, self.note):
             w.setReadOnly(read_only)
-        for w in (self.ladder, self.marker_set, *self.category_widgets.values()):
+        for w in (self.sample, self.ladder, self.marker_set, *self.category_widgets.values()):
             w.setEnabled(not read_only)
         self.marker_set.setEnabled(not read_only and self.ladder.isChecked())
 
@@ -391,6 +401,8 @@ class LaneEditor(QWidget):
             return w.isChecked()
         if field == "marker_set_id":
             return w.currentData() or None
+        if field == "sample":
+            return w.currentText()
         return w.text()
 
     def amount_valid(self, field: str) -> bool:
@@ -414,8 +426,14 @@ class LaneEditor(QWidget):
         if field in ("volume_ul", "protein_ug") and not self.amount_valid(field):
             return                      # kept, outlined red, not committed
         value = self._value(field)
-        if value != self._shown.get(field):
-            self.field_committed.emit(field, value)
+        if value == self._shown.get(field):
+            return
+        if field == "sample":
+            # Once per value: picking from the list also ends the edit.
+            if self._emitted.get(field, object()) == value:
+                return
+            self._emitted[field] = value
+        self.field_committed.emit(field, value)
 
     def _emit_value(self, category: str, text: str) -> None:
         if self._loading or self._read_only:
@@ -497,6 +515,10 @@ class GelsPage(QWidget):
         self.warnings.setWordWrap(True)
         self.warnings.setStyleSheet(_WARNING_STYLE)
         root.addWidget(self.warnings)
+        self.categories_hint = QLabel(NO_CATEGORIES_HINT)
+        self.categories_hint.setWordWrap(True)
+        self.categories_hint.setStyleSheet("color: #6b7280;")
+        root.addWidget(self.categories_hint)
         self.lane_editor = LaneEditor()
         root.addWidget(self.lane_editor)
         root.addStretch(1)
@@ -550,6 +572,7 @@ class GelsPage(QWidget):
         has = gel is not None
         self.mockup.setVisible(has)
         self.lane_editor.setVisible(has)
+        self.categories_hint.setVisible(has and not gel.categories)
         self.gel_combo.setEnabled(has)
         self.empty_label.setVisible(not has)
         self.preset_combo.blockSignals(True)
@@ -600,7 +623,7 @@ class GelsPage(QWidget):
         entries += [(_FIELD_LABELS[f], {"field": f})
                     for f in ("volume_ul", "protein_ug", "ladder", "note")]
         for text, what in entries:
-            action = self.fill_menu.addAction(text)
+            action = self.fill_menu.addAction(mnemonic_text(text))
             action.triggered.connect(lambda _c=False, w=what: self.fill_down(**w))
 
     def _show_lane(self) -> None:
@@ -713,6 +736,8 @@ class GelsPage(QWidget):
         lane = self.mockup.selected_lanes()[0] if gel is not None else None
         if lane is None:
             return
+        if field == "sample":
+            _add_suggestion(self._host, value)       # as the Legend tab does
         result = apply_change(self, lambda: labbook.set_lane_field(
             self._project, gel.id, lane, field, value, timestamp_utc=_now()))
         if result == NOT_SAVED:

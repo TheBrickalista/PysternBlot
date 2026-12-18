@@ -60,13 +60,15 @@ from .lab_book_forms import (
     RecordForm,
     blot_label,
     channel_label,
+    mnemonic_text,
 )
 from .lab_book_gels import GelLinkBox, GelsPage
 from .lab_book_notes import NotesPage
 
 PAGE_GELS = "Gels"
-PAGE_PROBES = "Blots & channels"
-PAGE_RECORDS = "Antibodies & methods"
+# Tab texts: Qt reads & as a mnemonic marker, so a literal & is doubled.
+PAGE_PROBES = mnemonic_text("Blots & channels")
+PAGE_RECORDS = mnemonic_text("Antibodies & methods")
 PAGE_NOTES = "Notes"
 DRIFT_TEXT = {"changed": "library entry changed", "gone": "not in library"}
 

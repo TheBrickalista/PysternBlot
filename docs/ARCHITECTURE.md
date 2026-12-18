@@ -598,7 +598,9 @@ written).
   it is in `panel`, so `render_key` is unchanged.
 - **Legend lanes:** `lane_reference_rows(legend)` (every lower row, else the
   last upper row) is the one rule; `transparency._lane_reference_rows` calls
-  it, and `legend_lane_count()` counts its cells.
+  it, and `legend_lane_count()` counts its cells. `legend_categories(legend)`
+  (left labels of upper then lower rows, trimmed, blanks and case-insensitive
+  duplicates skipped) gives `add_gel` a new plan's categories.
 
 ## NIR multichannel fluorescence
 

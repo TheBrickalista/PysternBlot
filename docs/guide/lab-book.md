@@ -16,15 +16,17 @@ a `.pbarchive`.
 One loading plan per gel: what went in each lane. Several blots can come from
 one gel (a cut membrane, stripping and reprobing).
 
-- **New gel** adds a plan with 10 lanes; **Rename…** and **Remove…** act on
-  the gel shown. A gel cannot be removed while a blot, a channel or a note
+- **New gel** adds a plan with 10 lanes, whose categories are the left labels
+  of the Legend tab's rows, in order (blank and repeated labels skipped); with
+  no legend rows it starts with none, and a hint above the lane fields says
+  so. **Rename…** and **Remove…** act on the gel shown. A gel cannot be removed while a blot, a channel or a note
   points to it: the message names them.
 - **Gel preset** is one of the project's method presets of kind *Gel* (for
   example "4–12 % Bis-Tris"), added under **Antibodies & methods**.
 - **Lanes** sets the number of lanes (1 to 50). Removing lanes that hold
   something asks first; it is refused while a blot's lane range would end past
   the last lane.
-- **Edit categories…** sets the columns of the plan, which are the legend's
+- **Edit categories…** adjusts the columns of the plan, which are the legend's
   row labels (for example *siRNA*, *Treatment*), picked from the same menu
   list as the Legend tab. **Rename…** keeps the lanes' values; **Remove…**
   asks first, listing the lanes that hold a value; moving a category up or
@@ -41,7 +43,7 @@ the first selected lane to the others in one step. For each lane:
 
 | Field | What to enter |
 |---|---|
-| **Sample** | What was loaded. It is printed on original-data pages and exports: for patient samples, use codes. |
+| **Sample** | What was loaded, picked from the legend's menu list or typed (it is then added to the list). It is printed on original-data pages and exports: for patient samples, use codes. |
 | One field per category | The lane's value, picked from the legend's menu list or typed (it is then added to the list) |
 | **Volume (µL)**, **Protein (µg)** | Numbers of 0 or more; protein is optional. Anything else stays outlined in red and is not saved until corrected. |
 | **Ladder**, marker set | A ladder lane and its marker set. When every linked blot uses the same ladder marker set, it is chosen for you. |

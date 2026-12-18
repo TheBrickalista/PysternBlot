@@ -5,15 +5,21 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QSpinBox,
-    QScrollArea, QFrame, QDoubleSpinBox, QPushButton
+    QScrollArea, QFrame, QDoubleSpinBox, QPushButton, QToolButton, QApplication
 )
-from PySide6.QtCore import Signal, Qt
+from PySide6.QtCore import QEvent, QMimeData, Signal, Qt
+from PySide6.QtGui import QDrag, QKeySequence, QShortcut
 
 from .widgets import EditableHistoryCombo
 from ..models import LegendRow
-from ..render import _contiguous_runs, derive_lane_groups
+from ..legend_layout import _contiguous_runs, derive_lane_groups
+from ..legend_order import drop_index
 
 SECTIONS = ("upper", "lower")
+
+# Drag-and-drop of a row editor's handle: "zone:index".
+ROW_MIME = "application/x-pysternblot-legend-row"
+AMBER = "color: #92400e; background: #fef3c7; padding: 3px 6px;"
 
 
 def _rows_dump(rows) -> list[dict]:
@@ -34,10 +40,15 @@ class LegendTab(QWidget):
     - shows, at the end of the top strip, the window's plan warning
       (set_plan_warning; hidden by default) with a "Lab book ▸" button that
       emits plan_warning_clicked
+    - moves rows within their zone: each row's handle (≡) drags it, with a
+      drop indicator; ▲ / ▼ (and Alt+Up / Alt+Down) move it by one.
+      rows_reordered(zone, src, dst) asks the window to apply it (logged,
+      saved); pending edits are committed first. set_read_only disables it.
     """
     changed = Signal()
     font_size_edited = Signal(str, int, object, object)
     plan_warning_clicked = Signal()
+    rows_reordered = Signal(str, int, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -48,6 +59,7 @@ class LegendTab(QWidget):
         self._edits: list[dict] = []
         self._get_suggestions = lambda: []
         self._add_suggestion = lambda s: None
+        self._read_only = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 10, 10, 10)
@@ -96,15 +108,29 @@ class LegendTab(QWidget):
         self.scroll.setWidgetResizable(True)
         root.addWidget(self.scroll, 1)
 
-        self.inner = QWidget()
+        self.inner = _RowsArea(self)
         self.scroll.setWidget(self.inner)
         self.inner_layout = QVBoxLayout(self.inner)
         self.inner_layout.setContentsMargins(0, 10, 0, 0)
         self.inner_layout.setSpacing(12)
+        self.inner.setAcceptDrops(True)
+        # The drop indicator: a line between two row editors of the zone.
+        self.drop_indicator = QFrame(self.inner)
+        self.drop_indicator.setFixedHeight(3)
+        self.drop_indicator.setStyleSheet("background: #2563eb;")
+        self.drop_indicator.hide()
+        self._drop_gap = None
 
         # containers for dynamic row widgets
         self._upper_row_widgets = []
         self._lower_row_widgets = []
+
+    def set_read_only(self, read_only: bool) -> None:
+        """Read-only: the handles and ▲ / ▼ are disabled, drops refused."""
+        self._read_only = bool(read_only)
+        self.inner.setAcceptDrops(not self._read_only)
+        for w in self._upper_row_widgets + self._lower_row_widgets:
+            w.set_movable(not self._read_only)
 
     def set_plan_warning(self, text: str | None) -> None:
         """The amber plan warning in the top strip; None hides it."""
@@ -187,6 +213,7 @@ class LegendTab(QWidget):
                     on_row_changed=lambda: self._commit_and_emit(),
                     on_font_size_changed=self._font_callback("upper", i),
                     show_parent=(1 <= i < last_parent_row),
+                    zone="upper", index=i, count=n_upper, on_move=self.move_row,
                 )
                 self._upper_row_widgets.append(w)
                 self.inner_layout.addWidget(w)
@@ -201,11 +228,15 @@ class LegendTab(QWidget):
                     add_suggestion=self._add_suggestion,
                     on_row_changed=lambda: self._commit_and_emit(),
                     on_font_size_changed=self._font_callback("lower", i),
+                    zone="lower", index=i, count=len(leg.lower_rows), on_move=self.move_row,
                 )
                 self._lower_row_widgets.append(w)
                 self.inner_layout.addWidget(w)
 
         self.inner_layout.addStretch(1)
+        self.set_read_only(self._read_only)
+        self.drop_indicator.hide()
+        self.drop_indicator.raise_()
 
     def _section_label(self, text: str) -> QWidget:
         lbl = QLabel(text)
@@ -256,8 +287,113 @@ class LegendTab(QWidget):
     def _commit_and_emit(self):
         # Row editors directly mutate the row models; record what changed
         # since the last commit, then notify.
+        for w in self._upper_row_widgets + self._lower_row_widgets:
+            w.show_notes(())
         self._record_edits()
         self.changed.emit()
+
+    # -------------------------
+    # Reordering rows
+    # -------------------------
+
+    def row_editors(self, zone: str) -> list:
+        return self._upper_row_widgets if zone == "upper" else self._lower_row_widgets
+
+    def move_row(self, zone: str, src: int, dst: int) -> None:
+        """Ask the window to move row src of zone to index dst: edits typed
+        but not yet committed are committed first (their entries come
+        before the move). Nothing when read-only or when it stays."""
+        if self._project is None or self._read_only or src == dst:
+            return
+        n = len(self.row_editors(zone))
+        if not (0 <= src < n and 0 <= dst < n):
+            return
+        pending = [w for w in self._upper_row_widgets + self._lower_row_widgets
+                   if w.has_pending_text()]
+        for w in pending:
+            w._sync_from_widgets()
+        if pending and self._project.panel.legend.model_dump(mode="json") != self._committed:
+            self._commit_and_emit()
+        self.rows_reordered.emit(zone, src, dst)
+
+    def show_move_result(self, zone: str, index: int, notes, *, focus: str | None = None) -> None:
+        """After the window applied a move (and reloaded): the amber notes on
+        the moved row, and focus back on its ▲ / ▼ (focus: "up"/"down")."""
+        editors = self.row_editors(zone)
+        if not 0 <= index < len(editors):
+            return
+        editor = editors[index]
+        editor.show_notes(notes)
+        button = {"up": editor.up_btn, "down": editor.down_btn}.get(focus)
+        if button is not None:
+            (button if button.isEnabled() else editor.up_btn if editor.up_btn.isEnabled()
+             else editor.down_btn).setFocus()
+        self.scroll.ensureWidgetVisible(editor)
+
+    def _zone_bounds(self, zone: str):
+        editors = self.row_editors(zone)
+        if not editors:
+            return None
+        half = self.inner_layout.spacing() / 2.0 + 1
+        return editors[0].geometry().top() - half, editors[-1].geometry().bottom() + half
+
+    def drop_gap_at(self, zone: str, y: float) -> int | None:
+        """The gap (0..n: before row gap) a drop at y (inner coordinates)
+        falls into, or None outside the zone's rows."""
+        bounds = self._zone_bounds(zone)
+        if bounds is None or not bounds[0] <= y <= bounds[1]:
+            return None
+        return sum(1 for w in self.row_editors(zone) if w.geometry().center().y() < y)
+
+    def _show_indicator(self, zone: str, gap: int | None) -> None:
+        self._drop_gap = gap
+        if gap is None:
+            self.drop_indicator.hide()
+            return
+        editors = self.row_editors(zone)
+        spacing = self.inner_layout.spacing()
+        if gap < len(editors):
+            y = editors[gap].geometry().top() - spacing // 2 - 1
+        else:
+            y = editors[-1].geometry().bottom() + spacing // 2
+        self.drop_indicator.setGeometry(0, int(y), self.inner.width(), 3)
+        self.drop_indicator.show()
+        self.drop_indicator.raise_()
+
+    @staticmethod
+    def _row_source(mime) -> tuple[str, int] | None:
+        if mime is None or not mime.hasFormat(ROW_MIME):
+            return None
+        try:
+            zone, index = bytes(mime.data(ROW_MIME)).decode().split(":")
+            return (zone, int(index)) if zone in SECTIONS else None
+        except ValueError:
+            return None
+
+    def _drag_event(self, event) -> bool:
+        if event.type() == QEvent.DragLeave:
+            self._show_indicator("upper", None)
+            return True
+        source = self._row_source(event.mimeData())
+        if source is None or self._read_only:
+            event.ignore()
+            self._show_indicator("upper", None)
+            return True
+        zone, src = source
+        gap = self.drop_gap_at(zone, event.position().y())
+        if event.type() == QEvent.Drop:
+            self._show_indicator(zone, None)
+            if gap is None:
+                event.ignore()
+                return True
+            event.acceptProposedAction()
+            self.move_row(zone, src, drop_index(src, gap))
+            return True
+        # Enter / move: accept anywhere (so the drag goes on), the indicator
+        # only inside the row's own zone.
+        event.acceptProposedAction()
+        self._show_indicator(zone, gap)
+        return True
 
     def _record_edits(self) -> None:
         if not self._project:
@@ -304,8 +440,12 @@ class LegendTab(QWidget):
 
 class LegendRowEditor(QFrame):
     def __init__(self, title: str, row: LegendRow, get_suggestions, add_suggestion, on_row_changed,
-                 show_parent: bool = False, on_font_size_changed=None):
+                 show_parent: bool = False, on_font_size_changed=None, *,
+                 zone: str = "upper", index: int = 0, count: int = 1, on_move=None):
         super().__init__()
+        self.zone, self.index, self.count = zone, index, count
+        # on_move(zone, src, dst); None: no handle or ▲ / ▼.
+        self.on_move = on_move
         self.show_parent = bool(show_parent)
         self.setFrameShape(QFrame.StyledPanel)
         self.setFrameShadow(QFrame.Raised)
@@ -323,6 +463,30 @@ class LegendRowEditor(QFrame):
 
         header = QHBoxLayout()
         outer.addLayout(header)
+        self.handle = DragHandle(self)
+        self.up_btn = QToolButton()
+        self.up_btn.setText("▲")
+        self.up_btn.setAccessibleName("Move row up")
+        self.up_btn.setToolTip("Move this row up (Alt+Up)")
+        self.up_btn.clicked.connect(lambda: self._move(-1))
+        self.down_btn = QToolButton()
+        self.down_btn.setText("▼")
+        self.down_btn.setAccessibleName("Move row down")
+        self.down_btn.setToolTip("Move this row down (Alt+Down)")
+        self.down_btn.clicked.connect(lambda: self._move(1))
+        for w in (self.up_btn, self.down_btn):
+            w.setFocusPolicy(Qt.StrongFocus)
+        for key, step in ((Qt.ALT | Qt.Key_Up, -1), (Qt.ALT | Qt.Key_Down, 1)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda s=step: self._move(s))
+        if on_move is not None:
+            header.addWidget(self.handle)
+            header.addWidget(self.up_btn)
+            header.addWidget(self.down_btn)
+        else:
+            for w in (self.handle, self.up_btn, self.down_btn):
+                w.hide()
         header.addWidget(QLabel(title))
         header.addStretch(1)
 
@@ -382,7 +546,48 @@ class LegendRowEditor(QFrame):
         hint.setStyleSheet("color: #6b7280; font-size: 10px;")
         outer.addWidget(hint)
 
+        # Amber notes after a move ("The figure's lanes now follow …").
+        self.notes = QLabel("")
+        self.notes.setWordWrap(True)
+        self.notes.setStyleSheet(AMBER)
+        self.notes.hide()
+        outer.addWidget(self.notes)
+        self.set_movable(True)
+
         self._rebuild_cells()
+
+    def set_movable(self, movable: bool) -> None:
+        """Handle and ▲ / ▼ enabled (▲ not on the first row, ▼ not on the
+        last); all disabled when not movable (read-only)."""
+        movable = movable and self.on_move is not None
+        self.handle.setEnabled(movable and self.count > 1)
+        self.up_btn.setEnabled(movable and self.index > 0)
+        self.down_btn.setEnabled(movable and self.index < self.count - 1)
+
+    def has_pending_text(self) -> bool:
+        """Text typed in the row's fields but not yet committed (it commits
+        on focus out, which a drag does not give)."""
+        cells = [cb.currentText().strip() for cb in self._cell_combos]
+        return (self.left_combo.currentText().strip() != (self.row.left or "")
+                or self.right_combo.currentText().strip() != (self.row.right or "")
+                or cells != list(self.row.cells or []))
+
+    def _move(self, step: int) -> None:
+        dst = self.index + step
+        if self.on_move is None or not 0 <= dst < self.count:
+            return
+        if not (self.up_btn if step < 0 else self.down_btn).isEnabled():
+            return
+        self.on_move(self.zone, self.index, dst)
+
+    def show_notes(self, notes) -> None:
+        self.notes.setText("\n".join(notes))
+        self.notes.setVisible(bool(notes))
+
+    def drag_mime(self) -> QMimeData:
+        mime = QMimeData()
+        mime.setData(ROW_MIME, f"{self.zone}:{self.index}".encode())
+        return mime
 
     def _make_combo(self, initial: str) -> EditableHistoryCombo:
         cb = EditableHistoryCombo(self.get_suggestions())
@@ -580,3 +785,56 @@ class LegendRowEditor(QFrame):
                     "Parent #: same # on adjacent cells groups them under the cell "
                     "with that Group # in the row above."
                 )
+
+class DragHandle(QLabel):
+    """The ≡ on a row editor's left: dragging it moves the row within its
+    zone (LegendTab handles the drop)."""
+
+    def __init__(self, editor: LegendRowEditor):
+        super().__init__("≡")
+        self.editor = editor
+        self.setAccessibleName("Drag to reorder")
+        self.setToolTip("Drag to move this row among the rows of its zone")
+        self.setCursor(Qt.OpenHandCursor)
+        self.setStyleSheet("font-size: 16px; padding: 0 4px;")
+        self._press = None
+
+    def mousePressEvent(self, event):
+        if self.isEnabled() and event.button() == Qt.LeftButton:
+            self._press = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if (self._press is None or not self.isEnabled()
+                or (event.position().toPoint() - self._press).manhattanLength()
+                < QApplication.startDragDistance()):
+            return super().mouseMoveEvent(event)
+        self._press = None
+        drag = QDrag(self)
+        drag.setMimeData(self.editor.drag_mime())
+        drag.setPixmap(self.editor.grab().scaledToWidth(min(400, self.editor.width())))
+        drag.exec(Qt.MoveAction)
+
+    def mouseReleaseEvent(self, event):
+        self._press = None
+        super().mouseReleaseEvent(event)
+
+
+class _RowsArea(QWidget):
+    """The row editors' container: drags and drops go to the tab."""
+
+    def __init__(self, tab: LegendTab):
+        super().__init__()
+        self._tab = tab
+
+    def dragEnterEvent(self, event):
+        self._tab._drag_event(event)
+
+    def dragMoveEvent(self, event):
+        self._tab._drag_event(event)
+
+    def dragLeaveEvent(self, event):
+        self._tab._drag_event(event)
+
+    def dropEvent(self, event):
+        self._tab._drag_event(event)

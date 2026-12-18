@@ -257,6 +257,9 @@ class _ProjectIOMixin:
         lab_book_tab = getattr(self, "lab_book_tab", None)
         if lab_book_tab is not None:
             lab_book_tab.set_read_only(read_only)
+        legend_tab = getattr(self, "legend_tab", None)
+        if legend_tab is not None:
+            legend_tab.set_read_only(read_only)
         self.setWindowTitle("Pystern Blot — read-only" if read_only else "Pystern Blot")
 
     def _ask_lock_choice(self, holder) -> str:

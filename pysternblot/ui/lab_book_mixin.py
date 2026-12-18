@@ -11,9 +11,11 @@ guard against losing unsaved edits."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from PySide6.QtWidgets import QMessageBox
 
-from .. import labbook
+from .. import labbook, legend_order
 from ..migrations import ProjectFormatTooNewError
 from ..storage import ProjectReadOnlyError
 from .lab_book_tab import LabBookTab
@@ -136,6 +138,32 @@ class _LabBookMixin:
         self.legend_tab.reload_from_project()
         self._refresh_final_only(fit=True)
         self._refresh_legend_plan_warning()
+
+    def _on_legend_rows_reordered(self, zone: str, src: int, dst: int) -> None:
+        """A Legend tab move: one legend_rows_reordered entry (stored lab-book
+        rows follow in it), then a save; a failed save rolls the order, the
+        stored rows and the entry back. The Legend tab, the figure, the plan
+        warning and the Lab book then show the project as it is."""
+        project = self.current_project
+        if project is None or self._refuse_if_read_only("reorder its legend rows"):
+            return
+        self._flush_gesture()
+        snap = labbook.snapshot(project, legend=True)
+        result = legend_order.reorder_legend_rows(
+            project, zone, src, dst,
+            timestamp_utc=datetime.now(UTC).replace(microsecond=0).isoformat())
+        if result is None:
+            return
+        if not self.lab_book_committed():
+            labbook.roll_back(project, snap)
+            result = None
+        self.legend_tab.reload_from_project()
+        if result is not None:
+            self.legend_tab.show_move_result(zone, dst, result.notes,
+                                             focus="up" if dst < src else "down")
+        self._refresh_final_only(fit=True)
+        self._refresh_legend_plan_warning()
+        self.lab_book_tab.reload()
 
     def lab_book_legend_suggestions(self) -> list[str]:
         """The Legend tab's menu list (lane values and category names)."""

@@ -1052,6 +1052,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
         self.legend_tab.changed.connect(self._on_legend_changed)
         self.legend_tab.font_size_edited.connect(self._on_legend_font_size_edited)
         self.legend_tab.plan_warning_clicked.connect(self._on_legend_plan_warning_clicked)
+        self.legend_tab.rows_reordered.connect(self._on_legend_rows_reordered)
         self.tabs.addTab(self.legend_tab, "Legend")
 
         # Lab book tab (ui/lab_book_tab.py, host: ui/lab_book_mixin.py)

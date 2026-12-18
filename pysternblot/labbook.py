@@ -48,6 +48,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from .jsonsafe import dumps_strict
+from .legend_layout import _padded, derive_lane_groups
 from .logchain import append_log_entry
 from .models import (
     LAB_BOOK_SCHEMA,
@@ -1643,19 +1644,13 @@ def _fold(label: str | None) -> str:
     return (label or "").strip().casefold()
 
 
-def _padded_ids(ids, n: int) -> list[int]:
-    return (list(ids or []) + [0] * n)[:n]
+_padded_ids = _padded
 
 
 def _lane_spans(ids: list[int]) -> dict[int, tuple[int, int]]:
-    """{group id: (first, last)} for contiguous runs of >= 2 lanes, as
-    render.derive_lane_groups (render imports Qt; this module must not)."""
-    spans: dict[int, tuple[int, int]] = {}
-    for gid in {g for g in ids if g}:
-        at = [i for i, g in enumerate(ids) if g == gid]
-        if len(at) >= 2 and at[-1] - at[0] == len(at) - 1:
-            spans[gid] = (at[0], at[-1])
-    return spans
+    """{group id: (first, last)} for contiguous runs of >= 2 lanes
+    (legend_layout.derive_lane_groups, which render draws with)."""
+    return derive_lane_groups(ids)[0]
 
 
 def find_legend_row(legend, label: str) -> tuple[str, int] | None:

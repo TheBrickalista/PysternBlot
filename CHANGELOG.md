@@ -38,6 +38,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   on its own, Use the blot's link goes back to it. When linked, Amount loaded shows the plan's amounts
   instead of the typed text, which is kept. A ladder lane whose marker set
   differs from a linked blot's ladder is reported, never changed.
+- **Legend tab: reorder rows.** Drag a row by its handle (**≡**), with a
+  drop line, or use **▲** / **▼** (Alt+Up / Alt+Down), within its zone
+  (upper among upper, lower among lower). Each move is one
+  `legend_rows_reordered` log entry, then a save; a failed save puts the
+  rows back. Rows keep their cells, groups, fonts and labels. An amber note
+  says when the row the figure's lanes follow changes, or when a group no
+  longer labels the cells it did. Rows chosen for a Lab book gel link follow
+  their rows. Disabled in read-only mode.
 - **Lab book: plan and legend**: under a gel link, a comparison of the plan
   with the legend (matches, differs in which lanes, or another lane count),
   with **Show differences**. **Fill legend from loading plan…** and **Fill

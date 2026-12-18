@@ -33,6 +33,30 @@ entered elsewhere in the project, so antibody names and condition labels only
 need to be typed once. (The list of remembered entries is managed on the
 [Preferences tab](preferences.md).)
 
+## Reordering rows
+
+Each row starts with a handle (**≡**) and **▲** / **▼** buttons. Drag a row
+by its handle to another place among the rows of its zone (upper rows among
+upper rows, lower rows among lower rows): a blue line shows where it will go.
+**▲** / **▼** move it by one place (also **Alt+Up** / **Alt+Down** while
+editing the row); **▲** is disabled on the first row and **▼** on the last.
+A row keeps its text, cells, groups and font. Moving a row between the upper
+and lower rows is not possible: set the row counts and retype it instead.
+
+A move can change what the figure looks like beyond the order:
+
+- When the row that sets the figure's lanes changes (the last upper row, or
+  the first lower row when there are lower rows), an amber note on the moved
+  row says so: "The figure's lanes now follow upper row 3 'Cond.'."
+- When a group no longer labels the cells it did (see below: a label row
+  moved below the rows it labels, or a row of a Parent # chain moved), the
+  note names each one: "Group 1 of upper row 3 'Cond.' no longer labels
+  lanes 1–2 of upper row 2 (unlabelled)." The move is kept; move the row
+  back, or adjust the numbers, to restore it.
+
+Rows chosen for a gel link's plan comparison in the [Lab book](lab-book.md)
+follow their rows. In read-only mode rows cannot be moved.
+
 ## Grouping lanes under shared labels
 
 Beneath each center cell is a small **group #** spinbox (0–20). The grouping rule:
@@ -98,3 +122,6 @@ other tabs' edits (see [Provenance and integrity](../concepts/provenance.md)):
   at each step.
 - a row's **Font** size, with one entry per adjustment of the spin box, from
   its value before to its final value.
+- each move of a row, with the order before and after (and the rows' left
+  labels), any group it no longer labels, and the Lab book rows that
+  followed it. Text typed in a row and not yet committed is recorded first.

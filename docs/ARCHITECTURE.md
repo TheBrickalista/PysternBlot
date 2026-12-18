@@ -160,13 +160,18 @@ original image, sized to the blot's native crop: moving it updates only
 pixels (affecting all blots).
 
 Upper legend rows are laid out by the pure function
-`compute_upper_legend_layout()` and drawn by `_draw_upper_legend_block()`, the
+`compute_upper_legend_layout()` (in the Qt-free `legend_layout.py`, with
+`derive_lane_groups`, `_contiguous_runs` and the other run/span helpers;
+render, labbook, legend_order and the Legend tab all use this one copy, and
+render re-exports the names) and drawn by `_draw_upper_legend_block()`, the
 single path used by both the Figure tab and the legend export zone
 (`draw_legend_into_scene`). Each upper cell's id is resolved bottom-up: a run of
 the same `parent_groups` id in the row below (multi-level headers), else a lane
 group of the lane-reference row, else the cell's even slot. With empty
-`parent_groups` this is exactly the two-level layout. Lower rows use
-`_draw_legend_row_core`.
+`parent_groups` this is exactly the two-level layout. Each row layout's
+`sources` records where a grouped cell took its extent from (`("parent", a,
+b)`, `("lane", a, b)` or None), which `legend_order.group_links` reads.
+Lower rows use `_draw_legend_row_core`.
 
 ### Text at true size (all projects)
 
@@ -326,7 +331,16 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
   `take_edits()` gives the log entries (`legend_mode_changed`,
   `legend_rows_resized`, `legend_row_changed`). `MainWindow._on_legend_changed`
   logs them, then saves. A row's font spin goes through the gesture committer
-  (`legend_row_font_size_changed`).
+  (`legend_row_font_size_changed`). Rows move within their zone by a drag
+  handle (drop indicator) or ▲ / ▼ / Alt+arrows: `rows_reordered(zone, src,
+  dst)` (pending typed text committed first) goes to
+  `_LabBookMixin._on_legend_rows_reordered`, which snapshots (legend and lab
+  book), calls `legend_order.reorder_legend_rows` (Qt-free: one
+  `legend_rows_reordered` entry with the old/new order as old indices and
+  left labels, `gel_link_rows` when `GelLink.legend_rows` follow, group
+  warnings in its note), saves, and rolls back on a failed save. Notes
+  (lane row changed, `lost` group links by row identity) show on the moved
+  row. `set_read_only` disables the handles and buttons.
 - **`lab_book_tab.py`** — the Lab book tab (pages *Gels*, *Blots &
   channels*, *Antibodies & methods* and *Notes*; it opens on *Blots &
   channels*), bound like the legend tab

@@ -82,6 +82,21 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   remarks. With the PLOS profile, a hint points to the X option. The
   choice is recorded with every file of the export (`lane_labels`). Row
   labels in the Lab book's legend comparison are now quoted “siRNA”.
+- **Lab book exports** (**Export…** → **Methods and lab book**, from either
+  tab; disabled, with the reason, without a lab book): **Export Methods
+  Table…** writes a CSV (UTF-8 with BOM, for Excel) and a Word document with
+  the same table: one row per primary antibody, dilution and incubation of
+  the figure's blots, in figure-row order, then the secondaries and the
+  blocking, transfer and imaging presets. **Export Experiment Sheet…** writes
+  an A4 PDF: per gel the plan as drawn in the Gels page, the lane table and
+  the blots and channels from it with their Methods data; notes only with
+  **Include notes** (off by default), with author (not verified) and local
+  times with their UTC offset. **Export Lab Book Files…** writes a
+  `notebook` folder: `lab_book.json`, one Markdown file per note version,
+  `antibodies.csv` and one CSV per gel; an existing export is never mixed
+  or overwritten (a new `notebook_<date>_<time>` folder is proposed). Every
+  file is recorded in the log with its SHA-256, then the project is saved;
+  refused read-only.
 - **Lab book → Notes**: dated notes linked to a blot, NIR channel or gel.
   Notes are append-only: **Correct…** adds a new version ("v2, corrects v1"),
   **Withdraw…** adds one with no text, and **History** shows every version.

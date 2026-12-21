@@ -360,7 +360,8 @@ MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
   Changes go through `apply_change()` (may edit, `labbook` call, save, roll
   back if not written). Lane values and category names come from the legend's
   menu list (`host.lab_book_legend_suggestions`), as the Legend tab's do.
-  **`gel_mockup.py`** draws one gel (`GelMockup`); its layout maths and hit
+  **`gel_mockup.py`** draws one gel (`GelMockup`, painting through the
+  module-level `paint_gel`, which the experiment sheet uses too); its layout maths and hit
   tests are in the Qt-free **`gel_layout.py`**. A bracket drag emits one
   `range_changed` at release. The gel box also shows the plan-vs-legend
   check and the two fills; their preview dialog is **`lab_book_fill.py`**
@@ -673,6 +674,39 @@ written).
   `fill_plan` apply `{key: target}` (two keys on one row: `ValueError`) as
   one `legend_filled_from_loading_plan` / `loading_plan_filled_from_legend`
   entry. A legend fill changes `render_key`; a plan fill never does.
+
+### Lab book exports
+
+Export… → *Methods and lab book* (`export_dialog.LAB_BOOK`; its entries are
+disabled when `ExportDialog(lab_book=False)`, with `NO_LAB_BOOK_TEXT`) runs
+`ui/lab_book_export_mixin.py` (`_LabBookExportMixin`): each export refuses
+read-only, flushes the gesture, writes, logs every file with `_log_export`
+(field `lab_book`, target the project id), then saves. The content is
+Qt-free in **`lab_book_exports.py`**:
+
+- **Methods table:** `methods_table()` over `panel_rows.render_rows`, each
+  row's own probe record (a duplicate key is left out); primaries keyed by
+  (antibody, stripped dilution, stripped incubation), secondaries by
+  (antibody, dilution), presets by (slot, id), each in first-row order.
+  `write_csv` writes `utf-8-sig`; the DOCX is **`docx_table.py`**
+  (`[Content_Types].xml`, `_rels/.rels`, `word/document.xml`, one table,
+  inline borders, `gridSpan` for section titles and the methods' Text;
+  fixed ZIP dates, so the bytes are reproducible). Formats
+  `methods_table_csv`, `methods_table_docx`.
+- **Experiment sheet:** `sheet_blocks()` (title, headings, text, the gel
+  mock-up, the lane table, page breaks; notes only with `include_notes`,
+  latest versions, `CLOCK_NOTE` and `AUTHOR_NOTE`; every time through
+  `local_time_text`, local with its UTC offset) drawn by
+  **`experiment_sheet.py`** on an A4 portrait `QPdfWriter` with
+  `transparency._Page`'s text flow and `gel_mockup.paint_gel`. Format
+  `experiment_sheet_pdf`, `include_notes` in the log entry.
+- **Lab book files:** `notebook_folder()` picks `<folder>/notebook` if absent
+  or empty, else `notebook_<local date>_<HHMM>` (`_2`, … on a clash);
+  `write_lab_book_files()` refuses a non-empty folder and opens every file
+  exclusively (`"x"`), so nothing is overwritten. `lab_book.json` is the
+  stored object (`dumps_strict`, salts included); entry files keep
+  `created_utc` as stored. Formats `lab_book_json`, `lab_book_entry_md`,
+  `lab_book_antibodies_csv`, `lab_book_gel_csv`.
 
 ## NIR multichannel fluorescence
 

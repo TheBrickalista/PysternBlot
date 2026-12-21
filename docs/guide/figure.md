@@ -119,6 +119,7 @@ then asks where to save, as before.
 | **Editing in a vector app** | PDF, SVG |
 | **Audit / review** | Integrity report, detailed report |
 | **Original images** | Annotated context TIFF (current blot or all), Zone + Legend, source file (current blot or all); see the [Original Image tab](original-image.md) |
+| **Methods and lab book** | Methods table (CSV and Word), experiment sheet (PDF), lab book files; see [Lab book exports](lab-book.md#lab-book-exports). Disabled, with the reason, when the project has no lab book |
 
 Which formats a journal accepts varies: check the journal's author
 guidelines.

@@ -25,6 +25,43 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 from .. import gel_layout
 
 
+def paint_gel(p: QPainter, lay: gel_layout.GelLayout, lanes: list[dict[str, Any]],
+              fm: QFontMetrics, *, selected=(), current: int = 0, focused: bool = False) -> None:
+    """Draw the wells, labels and brackets of lay with painter p (the
+    widget, and the experiment sheet's PDF): the same look everywhere."""
+    for n, (well, (cx, cy)) in enumerate(zip(lay.wells, lay.numbers, strict=True), start=1):
+        lane = lanes[n - 1] if n - 1 < len(lanes) else {}
+        p.setPen(QColor("#374151"))
+        p.drawText(QRectF(cx - lay.lane_w / 2, cy - 8, lay.lane_w, 16), Qt.AlignCenter, str(n))
+        rect = QRectF(well.x, well.y, well.w, well.h)
+        chosen = n in selected
+        p.setBrush(QColor("#dbeafe") if chosen else QColor("#ffffff"))
+        p.setPen(QPen(QColor("#2563eb") if n == current and focused
+                      else QColor("#6b7280"), 2 if chosen else 1))
+        p.drawRect(rect)
+        if lane.get("empty"):
+            p.setBrush(QBrush(QColor("#d1d5db"), Qt.BDiagPattern))
+            p.setPen(Qt.NoPen)
+            p.drawRect(rect.adjusted(1, 1, -1, -1))
+        if lane.get("ladder"):
+            p.setPen(QPen(QColor("#111827"), 1))
+            for k in range(1, 6):
+                y = well.y + well.h * k / 6
+                p.drawLine(int(well.x + 3), int(y), int(well.x + well.w / 2), int(y))
+        label = fm.elidedText(lane.get("label", ""), Qt.ElideRight, int(well.w - 4))
+        p.setPen(QColor("#111827"))
+        p.drawText(rect.adjusted(2, 2, -2, -2), Qt.AlignHCenter | Qt.AlignBottom, label)
+    for b in lay.brackets:
+        p.setPen(QPen(QColor("#7c3aed"), 2))
+        y = b.y - 4
+        p.drawLine(int(b.x0), int(y), int(b.x1), int(y))
+        p.drawLine(int(b.x0), int(y - 5), int(b.x0), int(y))
+        p.drawLine(int(b.x1), int(y - 5), int(b.x1), int(y))
+        text = fm.elidedText(f"{b.label}: lanes {b.first}–{b.last}", Qt.ElideRight,
+                             int(max(20, b.x1 - b.x0)))
+        p.drawText(QRectF(b.x0, y, b.x1 - b.x0, 14), Qt.AlignHCenter | Qt.AlignTop, text)
+
+
 class GelMockup(QWidget):
     selection_changed = Signal()          # selected_lanes() / current_lane()
     range_changed = Signal(object, int, int)   # bracket key, first, last (at release)
@@ -108,39 +145,8 @@ class GelMockup(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        lay = self._layout
-        fm = QFontMetrics(self.font())
-        for n, (well, (cx, cy)) in enumerate(zip(lay.wells, lay.numbers, strict=True), start=1):
-            lane = self._lanes[n - 1] if n - 1 < len(self._lanes) else {}
-            p.setPen(QColor("#374151"))
-            p.drawText(QRectF(cx - lay.lane_w / 2, cy - 8, lay.lane_w, 16), Qt.AlignCenter, str(n))
-            rect = QRectF(well.x, well.y, well.w, well.h)
-            selected = n in self._selected
-            p.setBrush(QColor("#dbeafe") if selected else QColor("#ffffff"))
-            p.setPen(QPen(QColor("#2563eb") if n == self._current and self.hasFocus()
-                          else QColor("#6b7280"), 2 if selected else 1))
-            p.drawRect(rect)
-            if lane.get("empty"):
-                p.setBrush(QBrush(QColor("#d1d5db"), Qt.BDiagPattern))
-                p.setPen(Qt.NoPen)
-                p.drawRect(rect.adjusted(1, 1, -1, -1))
-            if lane.get("ladder"):
-                p.setPen(QPen(QColor("#111827"), 1))
-                for k in range(1, 6):
-                    y = well.y + well.h * k / 6
-                    p.drawLine(int(well.x + 3), int(y), int(well.x + well.w / 2), int(y))
-            label = fm.elidedText(lane.get("label", ""), Qt.ElideRight, int(well.w - 4))
-            p.setPen(QColor("#111827"))
-            p.drawText(rect.adjusted(2, 2, -2, -2), Qt.AlignHCenter | Qt.AlignBottom, label)
-        for b in lay.brackets:
-            p.setPen(QPen(QColor("#7c3aed"), 2))
-            y = b.y - 4
-            p.drawLine(int(b.x0), int(y), int(b.x1), int(y))
-            p.drawLine(int(b.x0), int(y - 5), int(b.x0), int(y))
-            p.drawLine(int(b.x1), int(y - 5), int(b.x1), int(y))
-            text = fm.elidedText(f"{b.label}: lanes {b.first}–{b.last}", Qt.ElideRight,
-                                 int(max(20, b.x1 - b.x0)))
-            p.drawText(QRectF(b.x0, y, b.x1 - b.x0, 14), Qt.AlignHCenter | Qt.AlignTop, text)
+        paint_gel(p, self._layout, self._lanes, QFontMetrics(self.font()),
+                  selected=self._selected, current=self._current, focused=self.hasFocus())
         p.end()
 
     # ------------------------------------------------------------------

@@ -51,6 +51,7 @@ from .marker_set_mixin import _MarkerSetMixin
 from .overlay_ladder_mixin import _OverlayLadderMixin
 from .export_mixin import _ExportMixin
 from .lab_book_mixin import _LabBookMixin
+from .lab_book_export_mixin import _LabBookExportMixin
 from .update_worker import UpdateCheckWorker
 from ..update_check import (
     OUTCOME_UPDATE_AVAILABLE, OUTCOME_UP_TO_DATE, describe_failure,
@@ -110,7 +111,7 @@ def levels_clipping_readout(clipping: dict | None) -> tuple[str, str, bool]:
 
 
 class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportMixin,
-                 _LabBookMixin, QMainWindow):
+                 _LabBookMixin, _LabBookExportMixin, QMainWindow):
     def __init__(self, workspace: Workspace):
         super().__init__()
         self.workspace = workspace
@@ -2014,6 +2015,7 @@ class MainWindow(_ProjectIOMixin, _MarkerSetMixin, _OverlayLadderMixin, _ExportM
             canvas_text=self.canvas_status_label.text() if (has_canvas or unrecognized) else None,
             canvas_prefix=not unrecognized,
             blot_name=self._export_dialog_blot_name(),
+            lab_book=project is not None and project.lab_book is not None,
             parent=self,
         )
         if dlg.exec() != QDialog.Accepted or dlg.chosen_method is None:

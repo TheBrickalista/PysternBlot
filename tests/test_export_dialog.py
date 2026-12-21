@@ -27,7 +27,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import test_pdf_export as tp
 from PySide6.QtCore import QCoreApplication, QSettings
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QPushButton
+from test_lab_book import T0
 
+from pysternblot import labbook
 from pysternblot.storage import Workspace
 from pysternblot.ui import export_dialog
 from pysternblot.ui.export_dialog import (
@@ -36,6 +38,7 @@ from pysternblot.ui.export_dialog import (
     FIGURE,
     JOURNAL_FIGURE,
     JOURNAL_SUPPORTING,
+    LAB_BOOK,
     ORIGINAL_IMAGE,
     ORIGINAL_IMAGES,
     PRESENTATION,
@@ -165,7 +168,7 @@ def test_original_image_tab_opens_on_original_images(blot_window):
 def test_every_purpose_is_reachable_from_both_tabs(blot_window):
     ids = [p.id for p in PURPOSES]
     assert ids == [JOURNAL_FIGURE, JOURNAL_SUPPORTING, PRESENTATION, VECTOR_EDITING, AUDIT,
-                   ORIGINAL_IMAGES]
+                   ORIGINAL_IMAGES, LAB_BOOK]
     for button in (blot_window.export_btn, blot_window.prov_export_btn):
         dlg = _opened(blot_window, button)
         assert dlg.purpose_list.count() == len(PURPOSES)
@@ -197,6 +200,9 @@ EXPECTED = [
     (ORIGINAL_IMAGES, "zone_legend", "export_legend_zone_png"),
     (ORIGINAL_IMAGES, "source", "export_current_source_asset"),
     (ORIGINAL_IMAGES, "all_sources", "export_all_source_assets"),
+    (LAB_BOOK, "methods_table", "export_methods_table"),
+    (LAB_BOOK, "experiment_sheet", "export_experiment_sheet"),
+    (LAB_BOOK, "lab_book_files", "export_lab_book_files"),
 ]
 
 
@@ -209,6 +215,8 @@ def test_purposes_list_exactly_the_expected_entries():
 @pytest.mark.parametrize("tab", ["export_btn", "prov_export_btn"])
 def test_entry_calls_the_existing_method(blot_window, tab, purpose_id, entry_id, method):
     assert callable(getattr(MainWindow, method))
+    if purpose_id == LAB_BOOK:
+        labbook.ensure_lab_book(blot_window.current_project, T0)
     assert _choose(blot_window, getattr(blot_window, tab), purpose_id, entry_id) == [method]
 
 

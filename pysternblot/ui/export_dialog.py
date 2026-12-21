@@ -17,6 +17,9 @@ The last purpose selected is remembered per context (the tab the dialog
 was opened from) in QSettings; a failing QSettings only means the
 context's default purpose is used.
 
+"Methods and lab book" lists the lab book's exports; without a lab book
+its entries are disabled, with the reason.
+
 "Original data for journals" also has a journal picker (the profiles of
 journal_source_data.py, remembered the same way): for the chosen journal it
 shows what the journal asks, and its button runs the export for that
@@ -132,6 +135,25 @@ ENTRIES: dict[str, Entry] = {
         "A region of the original image with the panel legend drawn above it.",
         "One PNG at 2× scale, with MW markers on the side chosen on the Original Image "
         "tab. It needs the Legend export zone turned on there."),
+    "methods_table": Entry(
+        "export_methods_table", "Export Methods Table…",
+        "The antibodies and methods of the figure's blots, for the Methods section or a "
+        "journal's key resources table.",
+        "A CSV (UTF-8, for Excel) and a Word document with the same table: one row per "
+        "antibody, dilution and incubation used, with the figure rows using it, then the "
+        "secondary antibodies and the blocking, transfer and imaging presets."),
+    "experiment_sheet": Entry(
+        "export_experiment_sheet", "Export Experiment Sheet…",
+        "A printable record of the experiment, for your lab notebook.",
+        "One PDF (A4): per gel, the loading plan as drawn in the Lab book tab, the lane "
+        "table, the blots and channels from it with their lanes and Methods data, and the "
+        "method presets; notes only if you tick Include notes."),
+    "lab_book_files": Entry(
+        "export_lab_book_files", "Export Lab Book Files…",
+        "The whole lab book in open formats, to keep or read without PysternBlot.",
+        "A notebook folder: lab_book.json, one Markdown file per note version, "
+        "antibodies.csv and one CSV per gel. An existing export is never mixed with or "
+        "overwritten: a new folder is proposed."),
     "source": Entry(
         "export_current_source_asset", "Export Source File…",
         "The current blot's original file, unchanged.",
@@ -145,6 +167,7 @@ PRESENTATION = "presentation"
 VECTOR_EDITING = "vector_editing"
 AUDIT = "audit"
 ORIGINAL_IMAGES = "original_images"
+LAB_BOOK = "lab_book"
 
 PURPOSES: tuple[Purpose, ...] = (
     Purpose(
@@ -178,11 +201,17 @@ PURPOSES: tuple[Purpose, ...] = (
         "Exports from the Original Image tab, for the current blot ({blot}) or for all "
         "blots at once.",
         ("context_tiff", "all_context_tiffs", "zone_legend", "source", "all_sources")),
+    Purpose(
+        LAB_BOOK, "Methods and lab book",
+        "The lab book's records: the Methods table, a printable experiment sheet, and the "
+        "whole lab book in open formats.",
+        ("methods_table", "experiment_sheet", "lab_book_files")),
 )
 
 DEFAULT_PURPOSE = {FIGURE: JOURNAL_FIGURE, ORIGINAL_IMAGE: ORIGINAL_IMAGES}
 
 NO_BLOT_TEXT = "No blot in this project. Import a blot to use these exports."
+NO_LAB_BOOK_TEXT = "No lab book in this project. Fill in the Lab book tab to use these exports."
 NO_CANVAS_TEXT = ("No canvas: the figure's size follows its images. To set a printed size "
                   "or a journal preset, use Canvas…")
 CANVAS_METHOD = "open_canvas_dialog"
@@ -263,10 +292,12 @@ def save_last_journal(profile_id: str) -> None:
 class ExportDialog(QDialog):
     """canvas_text: the Figure tab's canvas status, or None when there is
     no canvas. blot_name: the current blot's name, or None when there is
-    no blot (Original images is then disabled)."""
+    no blot (Original images is then disabled). lab_book: whether the
+    project has a lab book (Methods and lab book is disabled without)."""
 
     def __init__(self, context: str, *, canvas_text: str | None = None,
-                 canvas_prefix: bool = True, blot_name: str | None = None, parent=None):
+                 canvas_prefix: bool = True, blot_name: str | None = None,
+                 lab_book: bool = False, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Export")
         self.context = context
@@ -287,7 +318,8 @@ class ExportDialog(QDialog):
         self.pages = QStackedWidget()
         for purpose in PURPOSES:
             self.purpose_list.addItem(purpose.label)
-            self.pages.addWidget(self._page(purpose, canvas_text, canvas_prefix, blot_name))
+            self.pages.addWidget(self._page(purpose, canvas_text, canvas_prefix, blot_name,
+                                            lab_book))
         self.purpose_list.setFixedWidth(
             self.purpose_list.sizeHintForColumn(0) + 2 * self.purpose_list.frameWidth() + 16)
         self.purpose_list.currentRowChanged.connect(self._on_purpose_changed)
@@ -442,7 +474,7 @@ class ExportDialog(QDialog):
         return label
 
     def _page(self, purpose: Purpose, canvas_text: str | None, canvas_prefix: bool,
-              blot_name: str | None) -> QWidget:
+              blot_name: str | None, lab_book: bool = False) -> QWidget:
         page = QWidget()
         v = QVBoxLayout(page)
         v.setContentsMargins(12, 0, 0, 0)
@@ -458,6 +490,9 @@ class ExportDialog(QDialog):
                 v.addWidget(self._wrapped(NO_BLOT_TEXT))
             else:
                 v.addWidget(self._wrapped(purpose.intro.format(blot=blot_name)))
+        elif purpose.id == LAB_BOOK and not lab_book:
+            enabled = False
+            v.addWidget(self._wrapped(NO_LAB_BOOK_TEXT))
         else:
             v.addWidget(self._wrapped(purpose.intro))
 

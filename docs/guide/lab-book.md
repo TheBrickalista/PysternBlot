@@ -255,6 +255,40 @@ nothing is repaired. Dates come from this computer's clock, so the record is
 tamper-evident, not tamper-proof. The integrity report lists each version's
 date, author and fingerprint, never the text.
 
+(lab-book-exports)=
+## Exports
+
+The lab book's exports are in **Export…** (on the Figure or Original Image
+tab), under **Methods and lab book**. Without a lab book they are shown but
+disabled. Each export is refused while the project is open read-only, and
+every file it writes is recorded in the project's log with its SHA-256.
+
+- **Export Methods Table…** writes, into a folder you choose, a CSV (UTF-8,
+  which Excel opens with µ, ° and accents intact) and a Word document with
+  the same table. It covers only the blots and channels in the figure: one
+  row per primary antibody, dilution and incubation used, with the figure
+  rows using it (target, antibody, host, clonality and clone, conjugate,
+  supplier, catalogue number, lot, RRID, dilution, incubation); then the
+  secondary antibodies; then the blocking, transfer and imaging presets.
+- **Export Experiment Sheet…** writes one PDF (A4 portrait) to print or
+  keep: per gel, its plan drawn as in the Gels page, the lane table, the
+  blots and channels from that gel with their lanes and Methods data; then
+  blots without a gel and the method presets. **Include notes** (off by
+  default) adds the latest version of each note, with its experiment date,
+  author (not verified) and when it was written. Times on the sheet are
+  local, with their offset from UTC, for example "2026-12-18 16:40
+  (UTC+01:00)". Notes are never part of journal exports.
+- **Export Lab Book Files…** writes the whole lab book in open formats, to
+  keep or read without PysternBlot: `lab_book.json` (as stored in the
+  project), one Markdown file per note version
+  (`entries/<experiment date>_<note>_v<n>.md`, "undated" without a date;
+  header lines, then the text), `antibodies.csv`, and one CSV per gel
+  (`gels/<gel name>.csv`). The files go into a `notebook` folder inside the
+  folder you choose. If that already holds files, the export proposes a new
+  folder, such as `notebook_2026-12-18_1640`: two exports are never mixed,
+  and nothing is deleted or overwritten. Importing these files is not
+  supported.
+
 ## Read-only
 
 When the project is open read-only (for example while another PysternBlot

@@ -244,6 +244,13 @@ def test_local_time_text():
     assert lbx.local_time_text("not a time", CET) == "not a time"
 
 
+def _flat(text: str) -> str:
+    """PDF-extracted text with every run of whitespace as one space, so no
+    assertion depends on where a line wraps (fonts differ between
+    machines)."""
+    return " ".join(text.split())
+
+
 def _sheet(project, tmp_path: Path, include_notes: bool) -> tuple[int, list[str]]:
     path = tmp_path / f"sheet_{include_notes}.pdf"
     pages = write_experiment_sheet_pdf(path, project, version="1.6.0", exported_utc=T0,
@@ -256,17 +263,17 @@ def test_experiment_sheet_without_notes(mixed, tmp_path):
     add_notes(project)
     pages, texts = _sheet(project, tmp_path, False)
     assert pages == len(texts) == 3                           # one page per gel
-    first = texts[0]
+    first = _flat(texts[0])
     assert "Experiment sheet" in first and "Exported: 2026-12-18 16:40 (UTC+01:00)" in first
     assert "Gel: Gel 1/A (3 lanes)" in first
     assert "Volume (µL)" in first and "HeLa é" in first and "lane note" in first
-    joined = "\n".join(texts)
+    joined = _flat(" ".join(texts))
     assert "lanes 2–3" in joined
     assert "ch0" in joined and "(the blot's link)" in joined
     assert "Primary: anti-GAPDH (14C10), 1:1000, overnight, 4 °C" in joined
     assert "Imaging note: auto exposure" in joined
     assert "Blots without a gel" in joined and "Method presets" in joined
-    assert NOTE_TEXT not in joined and "Notes" not in texts[-1].splitlines()[0]
+    assert _flat(NOTE_TEXT) not in joined and "Notes" not in texts[-1].splitlines()[0]
     assert "not verified" not in joined
 
 
@@ -275,14 +282,14 @@ def test_experiment_sheet_with_notes(mixed, tmp_path):
     add_notes(project)
     pages, texts = _sheet(project, tmp_path, True)
     assert pages == len(texts) == 4
-    notes = texts[-1]
-    assert notes.splitlines()[0] == "Notes"
-    assert NOTE_TEXT + " (corrected)" in notes                 # the latest version only
+    assert texts[-1].splitlines()[0] == "Notes"
+    notes = _flat(texts[-1])
+    assert _flat(NOTE_TEXT + " (corrected)") in notes          # the latest version only
     assert "v2 (corrects v1)" in notes
     assert "Author: X.Y. (not verified)" in notes and "Author: not set" in notes
     assert "Experiment date: 2026-12-17" in notes and "Experiment date: not set" in notes
     assert "Written: 2026-12-18 17:00 (UTC+01:00)" in notes   # local, with the offset
-    assert labbook.CLOCK_NOTE in notes
+    assert _flat(labbook.CLOCK_NOTE) in notes
     assert "T16:00:00" not in notes                            # one convention on the sheet
 
 

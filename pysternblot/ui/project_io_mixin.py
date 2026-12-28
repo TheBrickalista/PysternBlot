@@ -21,7 +21,14 @@ import json, zipfile
 import numpy as np
 
 from .. import labbook, overlay_display
-from ..models import Blot, AssetEntry, OperationLogEntry, SaturationStats
+from ..models import (
+    AssetEntry,
+    AttachmentAsBlotError,
+    Blot,
+    OperationLogEntry,
+    SaturationStats,
+    check_attachment_isolation,
+)
 from ..image_utils import (
     JPEG_FILE,
     detect_lossy_jpeg,
@@ -42,6 +49,9 @@ from ..storage import (
     parse_iq800_metadata,
     parse_licor_metadata,
 )
+
+JPEG_BLOT_REFUSAL = ("JPEG is not accepted as a blot source; add it to the Lab book as an "
+                     "attachment.")
 
 
 def _blots_with_duplicate_channels(project) -> list:
@@ -571,6 +581,7 @@ class _ProjectIOMixin:
             QMessageBox.critical(self, "Error", str(e))
 
     def _check_jpeg_and_8bit(self, path: str) -> bool:
+        # JPEG never reaches the canvas: it enters only as a lab-book attachment.
         """Run JPEG rejection and 8-bit acknowledgement gate. Returns True to proceed, False to abort."""
         detected = detect_lossy_jpeg(path)
         if detected is not None:
@@ -592,7 +603,7 @@ class _ProjectIOMixin:
             QMessageBox.critical(
                 self,
                 "Format not supported",
-                "JPEG files are not accepted by PysternBlot.\n\n"
+                JPEG_BLOT_REFUSAL + "\n\n"
                 f"Detected: {detected}.\n\n"
                 + container
                 + "JPEG is a lossy format: pixel values are altered by compression "
@@ -637,6 +648,11 @@ class _ProjectIOMixin:
         crop size in its own native pixels."""
         project = self.current_project
         project.panel.blots.append(new_blot)
+        try:
+            check_attachment_isolation(project)
+        except AttachmentAsBlotError:
+            project.panel.blots.remove(new_blot)
+            raise
         project.panel.layout.order.append(new_blot.id)
         reconcile_reference_pixel_size(project)
         native_w, native_h = native_crop_size(project, new_blot)
@@ -987,6 +1003,19 @@ class _ProjectIOMixin:
                 raise RuntimeError("No active blot available.")
             old_overlay = blot.overlay_asset_sha256
             blot.overlay_asset_sha256 = digest
+            lab_book = self.current_project.lab_book
+            if (lab_book is not None and digest not in self.current_project.assets
+                    and any(a.sha256 == digest for a in lab_book.attachments)):
+                # The same bytes are also a lab-book attachment: register them
+                # as a source, which they now are (a JPEG never gets here).
+                self.current_project.assets[digest] = AssetEntry(
+                    sha256=digest, stored_original_path=str(dest),
+                    original_source_path=str(path))
+            try:
+                check_attachment_isolation(self.current_project)
+            except AttachmentAsBlotError:
+                blot.overlay_asset_sha256 = old_overlay
+                raise
 
             # Record the overlay's pixel size (ImageQuant 800 only), so a
             # mismatch with the blot's can be flagged. The overlay itself is

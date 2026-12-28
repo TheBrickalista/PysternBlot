@@ -58,7 +58,7 @@ class TestFormatVersion:
 
     def test_current_version_is_2(self):
         # 2 = panel.canvas; a project without a canvas is still written at 1.
-        assert PROJECT_FORMAT_VERSION == 2
+        assert PROJECT_FORMAT_VERSION == 3
 
     def test_missing_version_means_0(self):
         assert read_format_version({"project": {}}) == 0

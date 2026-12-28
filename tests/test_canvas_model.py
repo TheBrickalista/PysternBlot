@@ -86,7 +86,7 @@ def test_panel_height_defaults_to_fit():
 
 def test_round_trip_and_format_version(rich):
     win, project = rich
-    assert PROJECT_FORMAT_VERSION == 2
+    assert PROJECT_FORMAT_VERSION == 3
     assert _on_disk(win, project)["project"]["format_version"] == 1     # no canvas
 
     canvas = nature_canvas(panel_width_mm=120.5, panel_height_mm=80.25)

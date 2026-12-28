@@ -10,6 +10,8 @@ alongside a manuscript.
 A `.pbarchive` packages the complete provenance bundle for one or more projects:
 
 - The **original source images**, byte-for-byte as imported
+- The **lab-book attachments** (gel photos, Ponceau stains, protocols),
+  byte-for-byte, under their SHA-256 like the source images
 - The **operation log** — every adjustment, crop, annotation, and export event
 - A **manifest** listing the archived projects and assets with their SHA-256 hashes
 - Project structure and metadata — names, panel order, legend layout, ladder
@@ -49,10 +51,19 @@ project fail this check, and if the manifest was rewritten to match, the note
 is still reported `changed` against the hash its log entry recorded (see
 [the lab book](provenance.md#lab-book)).
 
+Lab-book attachments are archived as assets
+(`pbarchive/assets/<sha256>/original.<ext>`, listed in the manifest's
+`asset_sha256s`) and verified on import like every asset: a changed
+attachment fails its hash check and is not imported. A project whose
+attachment file is missing from the workspace cannot be archived.
+
 The archive's `format_version` is separate from each project's own
 `project.format_version`. A project saved by a newer PysternBlot, in a project
 format this version doesn't know, is skipped on import and reported, so it is
-never re-saved in a form that would drop what it doesn't understand. Project
+never re-saved in a form that would drop what it doesn't understand. A project
+with lab-book attachments is project format 3, so PysternBlot 1.5 and earlier
+skip it (its asset files, stored under their hash, may still be copied; no
+project refers to them). Project
 edit locks (`.lock`) are never written into an archive.
 
 Because a `.pbarchive` is exchanged between labs by design, it is untrusted

@@ -35,7 +35,7 @@ from .migrations import (
     required_format_version,
     unrecognized_canvas,
 )
-from .models import PROJECT_FORMAT_VERSION
+from .models import PROJECT_FORMAT_VERSION, check_attachment_isolation
 from . import project_lock
 from .jsonsafe import dumps_strict
 from .physical_scale import native_crop_size, reconcile_reference_pixel_size
@@ -53,15 +53,18 @@ def project_json_text(project: Project) -> str:
     - A canvas converted on load from the first development format is
       logged first (migrations.flush_canvas_conversion), so it is never
       written without its canvas_changed entry.
-    - The format is the lowest that describes the project (2 only with a
-      canvas), so a project without one stays readable by a PysternBlot that
+    - The format is the lowest that describes the project (3 only with
+      lab-book attachments, 2 only with a canvas), so a project without one stays readable by a PysternBlot that
       knows format 1. In memory the project keeps this app's format, as
       loading (migrate_project_dict) gives it.
     - A stored canvas this version does not recognise is written back
       unchanged at panel.canvas until the user sets or removes the canvas.
     - Without a lab book (lab_book None) the key is left out, so the
       project is written exactly as before lab books existed.
+    - A project whose canvas would draw a lab-book attachment is never
+      written (models.check_attachment_isolation raises).
     """
+    check_attachment_isolation(project)
     flush_canvas_conversion(project, _utc_now_iso())
     in_memory = project.project.format_version
     project.project.format_version = required_format_version(project)
@@ -1521,6 +1524,11 @@ class Workspace:
                 all_sha256s.add(blot.asset_sha256)
                 if blot.overlay_asset_sha256:
                     all_sha256s.add(blot.overlay_asset_sha256)
+
+            # Lab-book attachments: stored as assets, referenced only from
+            # the lab book; checked on import like every asset member.
+            if project.lab_book is not None:
+                all_sha256s.update(a.sha256 for a in project.lab_book.attachments)
 
         # Verify every asset exists on disk before touching the destination file.
         asset_files: dict[str, Path] = {}

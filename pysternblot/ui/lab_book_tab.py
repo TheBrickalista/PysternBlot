@@ -9,8 +9,9 @@
 
 Pages: "Gels" (loading plans, ui/lab_book_gels.py), "Blots & channels" (a
 probe record and a gel link per ECL blot and per NIR channel), "Antibodies &
-methods" (the project's copies of library entries) and "Notes" (append-only
-dated notes, ui/lab_book_notes.py).
+methods" (the project's copies of library entries), "Notes" (append-only
+dated notes, ui/lab_book_notes.py) and "Attachments" (photos, Ponceau
+stains, protocols: ui/lab_book_attachments.py).
 
 Every change goes through a labbook.py function, which logs it; the tab
 calls one only after host.lab_book_may_edit() (read-only refusal) and saves
@@ -54,6 +55,7 @@ from PySide6.QtWidgets import (
 
 from .. import labbook
 from ..labbook import ANTIBODY, METHOD
+from .lab_book_attachments import AttachmentsPage
 from .lab_book_fill import FillDialog
 from .lab_book_forms import (
     PROBE_PICKERS,
@@ -71,6 +73,7 @@ PAGE_GELS = "Gels"
 PAGE_PROBES = mnemonic_text("Blots & channels")
 PAGE_RECORDS = mnemonic_text("Antibodies & methods")
 PAGE_NOTES = "Notes"
+PAGE_ATTACHMENTS = "Attachments"
 DRIFT_TEXT = {"changed": "library entry changed", "gone": "not in library"}
 
 
@@ -201,6 +204,8 @@ class LabBookTab(QWidget):
         self.pages.addTab(self._build_record_page(), PAGE_RECORDS)
         self.notes_page = NotesPage()
         self.pages.addTab(self.notes_page, PAGE_NOTES)
+        self.attachments_page = AttachmentsPage()
+        self.pages.addTab(self.attachments_page, PAGE_ATTACHMENTS)
         # Gels come first, in bench order; the tab still opens on Blots &
         # channels, as before there were gels.
         self.pages.setCurrentIndex(1)
@@ -315,6 +320,7 @@ class LabBookTab(QWidget):
         self._selected_probe = None
         self._selected_record = None
         self.notes_page.bind(project, host)
+        self.attachments_page.bind(project, host)
         self.gels_page.bind(project, host)
         self.reload()
 
@@ -332,11 +338,13 @@ class LabBookTab(QWidget):
         self._reload_probe_list()
         self._reload_records()
         self.notes_page.reload()
+        self.attachments_page.reload()
         self._apply_read_only()
 
     def set_read_only(self, read_only: bool) -> None:
         self._read_only = read_only
         self.notes_page.set_read_only(read_only)
+        self.attachments_page.set_read_only(read_only)
         self.gels_page.set_read_only(read_only)
         self._apply_read_only()
 
@@ -457,9 +465,10 @@ class LabBookTab(QWidget):
 
     def _on_gels_changed(self) -> None:
         """A plan changed on the Gels page: gel lists, ranges and amounts here,
-        and the Notes link list, follow."""
+        and the Notes and Attachments link lists, follow."""
         self._reload_probe_list()
         self.notes_page.reload()
+        self.attachments_page.reload()
 
     def _on_gel_link(self, channel_index, gel_id, first: int, last: int) -> None:
         """Link (or unlink, gel_id None) the selected blot, or the channel

@@ -49,14 +49,24 @@ PANEL_FOLDER_HINT = ("Could not read a panel from the figure reference: "
                      "type the panel folder name.")
 
 
+APPENDIX_TEXT = ("Include documentation appendix (lab-book attachments linked to the "
+                 "figure's rows; not part of the figure's data)")
+APPENDIX_TIP = ("After the row pages: each attachment's name, kind and SHA-256, and its "
+                "image decoded from the stored file. PDF attachments are listed, not "
+                "reproduced.")
+
 class BlotTransparencyDialog(QDialog):
 
     def __init__(self, parent=None, figure_reference: str = "", folder: str = "",
-                 profile: Profile | None = None, *, lane_labels: bool = False):
+                 profile: Profile | None = None, *, lane_labels: bool = False,
+                 appendix: bool = False):
         super().__init__(parent)
         self.profile = profile
         self.lane_labels_combo: QComboBox | None = None
         self.plos_hint: QLabel | None = None
+        # Offered only when lab-book attachments are linked to the figure's
+        # rows; off by default, also for journals.
+        self.appendix_cb: QCheckBox | None = None
         self.final_name_edit: QLineEdit | None = None
         self.final_name_hint: QLabel | None = None
         self._final_name_typed = False
@@ -163,6 +173,11 @@ class BlotTransparencyDialog(QDialog):
         layout.addWidget(intro)
         layout.addLayout(form)
         layout.addWidget(self.sources_cb)
+        if appendix:
+            self.appendix_cb = QCheckBox(APPENDIX_TEXT)
+            self.appendix_cb.setChecked(False)
+            self.appendix_cb.setToolTip(APPENDIX_TIP)
+            layout.addWidget(self.appendix_cb)
         layout.addWidget(self.buttons)
         self.resize(520, self.sizeHint().height())
 
@@ -206,6 +221,11 @@ class BlotTransparencyDialog(QDialog):
         """(figure reference text, folder, include source files)."""
         return (self.figure_reference_edit.text(), self.folder_edit.text().strip(),
                 self.sources_cb.isChecked())
+
+    def documentation_appendix(self) -> bool:
+        """Whether to add the documentation appendix (False when it is not
+        offered)."""
+        return self.appendix_cb is not None and self.appendix_cb.isChecked()
 
     def loading_order(self) -> str:
         """The lane-label choice (loading_order.CHOICES); the figure legend

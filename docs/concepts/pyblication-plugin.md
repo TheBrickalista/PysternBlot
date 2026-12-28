@@ -42,6 +42,7 @@ from:
 |---|---|---|
 | `project.json` | `projects/<id>/project.json` | Panel layout, crops, display settings, labels, marker sets and the operation log |
 | `assets/<sha256>/original.<ext>` | the stored original of every image the project uses | Each blot image, each membrane overlay, each NIR channel |
+| `attachments/<sha256>/original.<ext>` | each lab-book attachment, `assets/<sha256>/original.<ext>` (role `sidecar`) | Gel photos, Ponceau stains, protocols: kept with the figure's record, not figure data |
 
 Marker sets are stored inside `project.json`, so the workspace preset
 library (`presets/protein_ladders.json`) is not part of a figure. Crop

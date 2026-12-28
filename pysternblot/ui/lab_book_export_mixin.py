@@ -142,7 +142,8 @@ class _LabBookExportMixin:
         try:
             pages = write_experiment_sheet_pdf(path, self.current_project, version=__version__,
                                                exported_utc=exported_utc,
-                                               include_notes=include_notes)
+                                               include_notes=include_notes,
+                                               workspace=self.workspace)
             self._log_and_save([(path, "experiment_sheet_pdf")], logged,
                                extra={"include_notes": include_notes})
         except (OSError, ValueError) as e:
@@ -173,14 +174,19 @@ class _LabBookExportMixin:
         self._run_lab_book_files_export(folder)
 
     def _run_lab_book_files_export(self, folder: str | Path) -> list[Path] | None:
+        missing: list[str] = []
         written: list[tuple[Path, str]] = []
         logged: list[Path] = []
         try:
-            write_lab_book_files(folder, self.current_project, written)
+            write_lab_book_files(folder, self.current_project, written,
+                                 workspace=self.workspace, missing=missing)
             self._log_and_save(written, logged)
         except OSError as e:
             self._export_failed("Lab book files", e, [p for p, _f in written], logged)
             return None
-        QMessageBox.information(self, "Lab book files",
-                                f"Exported {len(written)} files to:\n{folder}")
+        text = f"Exported {len(written)} files to:\n{folder}"
+        if missing:
+            text += ("\n\nAttachments missing from the workspace, not copied:\n"
+                     + "\n".join(missing))
+        QMessageBox.information(self, "Lab book files", text)
         return [p for p, _fmt in written]

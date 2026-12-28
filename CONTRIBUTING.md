@@ -67,8 +67,12 @@ description if you believe one needs to change:
   output format must be explicit and recorded.
 - **Never modify a source asset after import.** The SHA-256 of every source file
   is its identity; the stored original is read-only by contract.
-- **JPEG is hard-rejected** at all import entry points — lossy compression
-  invalidates quantitative analysis.
+- **JPEG is refused as a blot source** at all import entry points (blot,
+  NIR channel, overlay) and accepted only as a lab-book attachment —
+  lossy compression invalidates quantitative analysis. A JPEG (or a TIFF
+  with JPEG compression) never reaches the canvas: the model refuses an
+  attachment used as a blot, overlay or channel source
+  (`models.check_attachment_isolation`).
 - **Every state mutation that should appear in an integrity report must be
   logged** via `log_operation(...)`. Provenance is a primary output, not an
   optional extra.

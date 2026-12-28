@@ -187,6 +187,30 @@ def _asset_member(workspace: Path, data: dict, sha: str) -> dict[str, Any]:
     }
 
 
+def _attachment_assets(data: dict) -> list[str]:
+    """The sha256 of every lab-book attachment (stored as assets, referenced
+    only from lab_book.attachments): Pyblication keeps them as sidecars."""
+    lab_book = data.get("lab_book")
+    refs = lab_book.get("attachments") if isinstance(lab_book, dict) else None
+    shas = {r.get("sha256") for r in refs if isinstance(r, dict)} if isinstance(refs, list) else set()
+    return sorted(s for s in shas
+                  if isinstance(s, str) and len(s) == 64 and all(c in "0123456789abcdef" for c in s))
+
+
+def _attachment_member(workspace: Path, sha: str) -> dict[str, Any]:
+    """attachments/<sha>/original.<ext>, role sidecar; listed even when the
+    file is missing (Pyblication reports it)."""
+    asset_dir = workspace / "assets" / sha
+    originals = sorted(asset_dir.glob("original.*")) if asset_dir.is_dir() else []
+    path = originals[0] if originals else asset_dir / "original"
+    return {
+        "path": str(path.absolute()),
+        "role": "sidecar",
+        "name": f"attachments/{sha}/{path.name}",
+        "sha256": sha,
+    }
+
+
 def _log_chain(data: dict) -> dict[str, Any]:
     try:
         from .logchain import verify_log_chain
@@ -254,7 +278,10 @@ def identify(export_path: str) -> dict[str, Any] | None:
             provenance[key] = value[key]
 
     members = [{"path": str(path.absolute()), "role": "project", "name": "project.json"}]
-    members += [_asset_member(workspace, data, sha) for sha in _referenced_assets(data)]
+    raw = _referenced_assets(data)
+    members += [_asset_member(workspace, data, sha) for sha in raw]
+    members += [_attachment_member(workspace, sha)
+                for sha in _attachment_assets(data) if sha not in raw]
     return {
         "project_id": pid,
         "project_name": provenance["project_name"],

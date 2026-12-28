@@ -53,6 +53,7 @@ from .logchain import append_log_entry
 from .models import (
     LAB_BOOK_SCHEMA,
     AntibodyRecord,
+    AttachmentRef,
     EntryLink,
     GelLane,
     GelLink,
@@ -75,6 +76,9 @@ ENTRY_ADDED = "lab_book_entry_added"
 ENTRY_REVISED = "lab_book_entry_revised"
 LAB_BOOK_CREATED = "lab_book_created"
 ENTRY_OPERATIONS = (ENTRY_ADDED, ENTRY_REVISED)
+ATTACHMENT_ADDED = "lab_book_attachment_added"
+ATTACHMENT_CHANGED = "lab_book_attachment_changed"
+ATTACHMENT_UNLINKED = "lab_book_attachment_unlinked"
 
 CLOCK_NOTE = "Dates from the computer's clock; tamper-evident, not tamper-proof."
 AUTHOR_NOTE = "Author as typed in Preferences: plain text, not verified."
@@ -538,7 +542,7 @@ _PROBE_FIELDS = ("blot_id", "channel_index", "primary_antibody_id", "primary_dil
 _LANE_FIELDS = ("sample", "values", "volume_ul", "protein_ug", "ladder", "marker_set_id", "note")
 _LINK_FIELDS = ("blot_id", "channel_index", "gel_id", "first_lane", "last_lane")
 _ORIGIN_FIELDS = ("library_entry_id", "copied_utc", "library_sha256")
-_ATTACHMENT_FIELDS = ("sha256", "name", "media_type", "kind", "added_utc")
+_ATTACHMENT_FIELDS = ("sha256", "name", "media_type", "kind", "added_utc", "lossy_jpeg")
 
 
 def _pick(model, fields: tuple[str, ...]) -> dict[str, Any]:
@@ -608,7 +612,7 @@ def _figure_rows_report(project: Project) -> list[dict[str, Any]]:
     return out
 
 
-def lab_book_report(project: Project) -> dict[str, Any]:
+def lab_book_report(project: Project, workspace=None) -> dict[str, Any]:
     """The integrity report's lab_book section (schema v5).
 
     In clear: the Methods data (antibodies, methods, probes, gel plans,
@@ -668,7 +672,9 @@ def lab_book_report(project: Project) -> dict[str, Any]:
                         for c in verification.items if c.status == "missing"],
         },
         "attachments": [{**_pick(a, _ATTACHMENT_FIELDS),
-                         "links": _entry_links(project, a.links)}
+                         "links": _entry_links(project, a.links),
+                         "present_in_workspace": (None if workspace is None
+                                                  else attachment_present(workspace, a.sha256))}
                         for a in lab_book.attachments],
         "problems": problems(project),
         "clock_note": CLOCK_NOTE,
@@ -2458,3 +2464,114 @@ def fill_plan(project: Project, link, categories, *, timestamp_utc: str) -> bool
     kept = {k: _ref_dict(v) for k, v in link.legend_rows.items()}
     _store_choices(project, link, gel, legend, dict(chosen), kept, timestamp_utc)
     return True
+
+
+# ---------------------------------------------------------------------------
+# Attachments (files under assets/<sha256>/, referenced only from here)
+# ---------------------------------------------------------------------------
+
+def find_attachment(lab_book: LabBook | None, sha256: str) -> AttachmentRef | None:
+    if lab_book is None:
+        return None
+    return next((a for a in lab_book.attachments if a.sha256 == sha256), None)
+
+
+def attachment_file(workspace, sha256: str):
+    """The stored file (assets/<sha256>/original.<ext>), or None."""
+    folder = workspace.assets_dir / sha256
+    matches = sorted(folder.glob("original.*")) if folder.is_dir() else []
+    return matches[0] if matches else None
+
+
+def attachment_present(workspace, sha256: str) -> bool:
+    return attachment_file(workspace, sha256) is not None
+
+
+def _attachment_log(project: Project, operation: str, ref: AttachmentRef, old, new,
+                    timestamp_utc: str, note: str | None = None) -> None:
+    append_log_entry(project, OperationLogEntry(
+        timestamp_utc=timestamp_utc, operation=operation, target_type="lab_book",
+        target_id=ref.sha256, asset_sha256=ref.sha256, field="lab_book.attachments",
+        old_value=old, new_value=new, note=note))
+
+
+def add_attachment(project: Project, *, sha256: str, name: str, media_type: str,
+                   kind: str = "other", links: Iterable[EntryLink | dict] | None = None,
+                   lossy_jpeg: str | None = None, timestamp_utc: str) -> AttachmentRef:
+    """Reference a file already stored under assets/<sha256>/ and log
+    lab_book_attachment_added (the reference's values, never the bytes).
+    ValueError if the same file is already attached (an unlinked one may
+    be added again)."""
+    lab_book = ensure_lab_book(project, timestamp_utc)
+    existing = find_attachment(lab_book, sha256)
+    if existing is not None:
+        raise ValueError(f"This file is already attached, as {existing.name!r}.")
+    ref = AttachmentRef(sha256=sha256, name=name, media_type=media_type, kind=kind,
+                        added_utc=timestamp_utc, links=_links(links), lossy_jpeg=lossy_jpeg)
+    lab_book.attachments.append(ref)
+    _attachment_log(project, ATTACHMENT_ADDED, ref, None, ref.model_dump(mode="json"),
+                    timestamp_utc)
+    return ref
+
+
+def change_attachment(project: Project, sha256: str, *, timestamp_utc: str,
+                      kind: Any = _KEEP, links: Any = _KEEP) -> bool:
+    """Change an attachment's kind or links, logged
+    lab_book_attachment_changed (the reference before and after). False if
+    nothing changes; KeyError if there is no such attachment."""
+    ref = find_attachment(project.lab_book, sha256)
+    if ref is None:
+        raise KeyError(f"No attachment {sha256[:12]}… in the lab book.")
+    old = ref.model_dump(mode="json")
+    new = ref.model_copy(deep=True)
+    if kind is not _KEEP:
+        new.kind = kind
+    if links is not _KEEP:
+        new.links = _links(links)
+    new = AttachmentRef.model_validate(new.model_dump())
+    if new.model_dump(mode="json") == old:
+        return False
+    lab_book = project.lab_book
+    lab_book.attachments[lab_book.attachments.index(ref)] = new
+    _attachment_log(project, ATTACHMENT_CHANGED, new, old, new.model_dump(mode="json"),
+                    timestamp_utc)
+    return True
+
+
+def unlink_attachment(project: Project, sha256: str, *, timestamp_utc: str) -> AttachmentRef:
+    """Remove an attachment from the lab book, logged
+    lab_book_attachment_unlinked with the reference as it was. The file
+    stays in assets/ (content-addressed, never deleted). KeyError if there
+    is no such attachment."""
+    ref = find_attachment(project.lab_book, sha256)
+    if ref is None:
+        raise KeyError(f"No attachment {sha256[:12]}… in the lab book.")
+    project.lab_book.attachments.remove(ref)
+    _attachment_log(project, ATTACHMENT_UNLINKED, ref, ref.model_dump(mode="json"), None,
+                    timestamp_utc, note="The file stays in the workspace's assets.")
+    return ref
+
+
+def attachments_for(project: Project, blot_id: str, channel_index: int | None) -> list:
+    """Attachments linked to this blot or NIR channel (a channel also
+    counts its blot's), or to the gel it is linked to (its own link or its
+    blot's), in stored order."""
+    lab_book = project.lab_book
+    if lab_book is None:
+        return []
+    try:
+        link, _inherited = effective_gel_link(project, blot_id, channel_index)
+    except DuplicateKeyError:
+        link = None
+    gel_id = link.gel_id if link is not None else None
+    out = []
+    for ref in lab_book.attachments:
+        for el in ref.links:
+            if (el.kind == "gel" and gel_id is not None and el.gel_id == gel_id) or (
+                    el.blot_id == blot_id and (
+                        el.kind == "blot"
+                        or (el.kind == "channel" and el.channel_index == channel_index))):
+                out.append(ref)
+                break
+    return out
+

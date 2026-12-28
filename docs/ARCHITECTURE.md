@@ -129,7 +129,16 @@ Bit-depth helpers: `is_jpeg(path)` (magic-byte detection) and
 8-bit handling: the original asset is never converted; internal processing is
 uint16 throughout, with 8-bit values occupying the 0–255 range of the uint16
 space; `levels_white` defaults to 255 for 8-bit sources and 65535 for 16-bit.
-JPEG is hard-rejected at every import entry point.
+JPEG is hard-rejected as a blot source at every import entry point (blot,
+NIR channel, overlay); it is accepted only as a lab-book attachment
+(`attachments.py`: type sniffing, HEIC refusal, size limits, EXIF GPS
+detection), referenced only from `lab_book.attachments` and never from
+`project.assets`. `models.check_attachment_isolation` (a `Project` validator,
+also run by `project_json_text` and `_attach_new_blot`) refuses any blot,
+overlay or channel that uses a JPEG-coded attachment, even one also
+registered in `project.assets`, and any other attachment not registered
+there. A project with attachments is project format 3
+(`migrations.required_format_version`).
 
 Processing functions are all uint16-in / uint16-out:
 `apply_levels_uint16` (black/white/gamma/invert in float32, clipped back to

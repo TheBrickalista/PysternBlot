@@ -53,6 +53,7 @@ from PySide6.QtGui import (
     QFont,
     QFontMetricsF,
     QImage,
+    QImageReader,
     QImageWriter,
     QPageLayout,
     QPageSize,
@@ -67,10 +68,11 @@ from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene
 from .image_utils import crop_window_source_corners, displayed_source_mask
 from .integrity import _levels_clipping_line, _saturation_crop_message
 from .journal_instructions import GREEK_NAMES
-from .labbook import lane_reference_rows
+from .labbook import attachment_file, attachments_for, lane_reference_rows
 from .loading_order import FIGURE_LEGEND, figure_row_records, report_gel, row_line
 from .loading_order import cover_lines as loading_plan_cover_lines
 from .models import Blot, BlotChannel, DisplaySettings, Project
+from .panel_rows import render_rows
 from .render import (
     NATURAL,
     PROVENANCE_IMAGE_ORIGIN,
@@ -830,7 +832,8 @@ def _cover_lines(report: dict[str, Any], rows: list[TransparencyRow], excluded: 
                  figure_reference: str | None, report_json_name: str,
                  report_json_sha256: str, exported_utc: str,
                  no_markers: list[int], cover_pages: int,
-                 loading_order: str = FIGURE_LEGEND) -> list[tuple[str, str]]:
+                 loading_order: str = FIGURE_LEGEND,
+                 appendix: list[dict[str, Any]] | None = None) -> list[tuple[str, str]]:
     lines = [
         ("h2", f"Figure reference: {figure_reference or 'not set'}"),
         ("text", f"Project: {report['project']['name']}"),
@@ -858,6 +861,13 @@ def _cover_lines(report: dict[str, Any], rows: list[TransparencyRow], excluded: 
     plans = loading_plan_cover_lines(loading_order, report)
     if plans:
         lines += [("gap", ""), ("h3", "Loading plans")] + [("text", t) for t in plans]
+    if appendix:
+        first = cover_pages + len(rows) + 1
+        last = first + len(appendix) - 1
+        where = f"Page {first}" if first == last else f"Pages {first}–{last}"
+        lines += [("gap", ""), ("h3", APPENDIX_TITLE),
+                  ("text", (f"{where}: {len(appendix)} lab-book attachment(s) linked to "
+                            f"the figure's rows. {APPENDIX_NOT_DATA}"))]
     lines += [("gap", ""), ("h3", "Not in the figure (no page)")]
     lines += [("text", e) for e in excluded] or [("text", "None.")]
     warnings = []
@@ -872,6 +882,69 @@ def _cover_lines(report: dict[str, Any], rows: list[TransparencyRow], excluded: 
     return lines
 
 
+APPENDIX_TITLE = "Documentation appendix"
+APPENDIX_NOT_DATA = "Not part of the figure's data."
+APPENDIX_DECODED = "Image decoded from the stored file; no further compression."
+APPENDIX_PDF = "PDF: not reproduced here; identified by its SHA-256."
+APPENDIX_MISSING = "file missing from workspace"
+APPENDIX_UNREADABLE = "The image cannot be decoded here; identified by its SHA-256."
+_KIND_TEXT = {"photo": "Photo", "ponceau": "Ponceau", "protocol": "Protocol", "other": "Other"}
+
+
+def appendix_items(project: Project, report: dict[str, Any]) -> list[dict[str, Any]]:
+    """The attachments linked to the figure's rows (their blot or channel,
+    or the gel that row is linked to), in order of the first row: each the
+    report's record plus "rows" (figure row numbers)."""
+    records = {a["sha256"]: a for a in (report.get("lab_book") or {}).get("attachments") or []}
+    rows_of: dict[str, list[int]] = {}
+    for number, (blot, ch) in enumerate(render_rows(project), start=1):
+        for ref in attachments_for(project, blot.id, ch.channel_index if ch is not None else None):
+            rows_of.setdefault(ref.sha256, []).append(number)
+    return [{**records[sha], "rows": rows} for sha, rows in rows_of.items() if sha in records]
+
+
+def appendix_lines(item: dict[str, Any]) -> list[tuple[str, str]]:
+    rows = item["rows"]
+    lines = [("h3", item.get("name") or item["sha256"]),
+             ("text", f"{_KIND_TEXT.get(item.get('kind'), item.get('kind'))} · "
+                      f"{item.get('media_type')}"
+                      + (f" · JPEG-coded ({item['lossy_jpeg']})" if item.get("lossy_jpeg") else "")),
+             ("mono", f"SHA-256: {item['sha256']}"),
+             ("text", ("Linked to figure row " if len(rows) == 1 else "Linked to figure rows ")
+              + ", ".join(map(str, rows)))]
+    return lines
+
+
+def _draw_appendix_page(page: _Page, item: dict[str, Any], workspace: Workspace) -> None:
+    page.line(APPENDIX_TITLE, page.font(14.0, bold=True), gap=2)
+    page.line(f"{APPENDIX_NOT_DATA} A lab-book attachment linked to the figure's rows, "
+              "as stored with the lab book.", page.font(8.0), color="#4b5563", gap=8)
+    fonts = {"h3": page.font(10.0, bold=True), "text": page.font(9.0), "mono": page.font(8.0)}
+    for style, text in appendix_lines(item):
+        page.line(text, fonts[style], wrap=style != "mono")
+    page.y += 6
+    path = attachment_file(workspace, item["sha256"])
+    if path is None or item.get("present_in_workspace") is False:
+        page.line(f"⚠ {APPENDIX_MISSING}", page.font(9.0), color=_STYLE_COLOR["warn"])
+        return
+    if item.get("media_type") == "application/pdf":
+        page.line(APPENDIX_PDF, page.font(9.0))
+        return
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(False)
+    image = reader.read()
+    if image.isNull():
+        page.line(APPENDIX_UNREADABLE, page.font(9.0))
+        return
+    page.line(APPENDIX_DECODED, page.font(8.0), color="#4b5563", gap=6)
+    box = QRectF(page.left, page.y, page.right - page.left, page.height - MARGIN_PT - page.y)
+    scale = min(box.width() / image.width(), box.height() / image.height())
+    target = QRectF(box.left(), box.top(), image.width() * scale, image.height() * scale)
+    if not page.dry:
+        page.p.drawImage(target, image)
+    page.y += target.height()
+
+
 def write_blot_transparency_pdf(
     path: str | Path,
     *,
@@ -882,10 +955,12 @@ def write_blot_transparency_pdf(
     report_json_sha256: str,
     exported_utc: str,
     loading_order: str = FIGURE_LEGEND,
+    documentation_appendix: bool = False,
 ) -> int:
     """Write the blot transparency PDF; return its page count. The cover,
-    then one page per figure row. Raises ValueError with no rows, OSError if
-    the file cannot be written. loading_order: the lane-label choice
+    then one page per figure row; with documentation_appendix, one page per
+    lab-book attachment linked to the figure's rows (appendix_items).
+    Raises ValueError with no rows, OSError if the file cannot be written. loading_order: the lane-label choice
     (loading_order.CHOICES; the default prints exactly as 1.5.0)."""
     rows = figure_rows(project, report)
     if not rows:
@@ -901,6 +976,7 @@ def write_blot_transparency_pdf(
     width, height = float(size.width()), float(size.height())
     excluded = excluded_items(project)
     family = project.panel.style.font_family
+    appendix = appendix_items(project, report) if documentation_appendix else []
 
     def cover(cover_pages: int, dry: bool) -> int:
         """Lay out (dry) or draw the cover; return the pages it takes."""
@@ -911,7 +987,8 @@ def write_blot_transparency_pdf(
         used = 1
         for style, text in _cover_lines(report, rows, excluded, figure_reference,
                                         report_json_name, report_json_sha256, exported_utc,
-                                        no_markers, cover_pages, loading_order):
+                                        no_markers, cover_pages, loading_order,
+                                        appendix):
             if style == "gap":
                 page.y += 6
                 continue
@@ -936,6 +1013,11 @@ def write_blot_transparency_pdf(
             pages += 1
             _draw_row_page(_Page(painter, writer, width, height, family=family),
                            row, views, figure_reference, loading_order=loading_order)
+        for item in appendix:
+            writer.newPage()
+            pages += 1
+            _draw_appendix_page(_Page(painter, writer, width, height, family=family),
+                                item, workspace)
     finally:
         painter.end()
     return pages

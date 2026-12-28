@@ -330,7 +330,7 @@ def test_gate_plain_jpeg_keeps_message(qapp, tmp_path, no_bit_depth_check):
     result, shown = _run_and_dismiss(p)
     assert result is False
     assert len(shown) == 1
-    assert "JPEG files are not accepted" in shown[0]
+    assert "JPEG is not accepted as a blot source" in shown[0]
     assert f"Detected: {JPEG_FILE}." in shown[0]
     assert "TIFF container" not in shown[0]
 

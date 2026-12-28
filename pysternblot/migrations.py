@@ -24,6 +24,10 @@ Version history
         (required_format_version); without one it is saved at format 1, so
         an older PysternBlot still opens it, and refuses a project whose
         canvas it would draw at the wrong size.
+2 -> 3  lab_book.attachments (files stored under assets/ but referenced
+        only from the lab book). Nothing changes on load. Saved at format 3
+        only while there are attachments, so 1.4 and 1.5 refuse such a
+        project (and skip it in an archive) instead of dropping its files.
 
 Within format 2, normalize_canvas() repairs a canvas written by the first
 development build ({preset, width_mm, height_mm}: one exported page) or of a
@@ -82,15 +86,24 @@ def _v1_to_v2(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _v2_to_v3(data: dict[str, Any]) -> dict[str, Any]:
+    return data
+
+
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     0: _v0_to_v1,
     1: _v1_to_v2,
+    2: _v2_to_v3,
 }
 
 
 def required_format_version(project: Any) -> int:
-    """The lowest format that describes project: 2 with a canvas (or an
-    unrecognised one kept on disk), else 1."""
+    """The lowest format that describes project: 3 with lab-book
+    attachments, 2 with a canvas (or an unrecognised one kept on disk),
+    else 1."""
+    lab_book = getattr(project, "lab_book", None)
+    if lab_book is not None and getattr(lab_book, "attachments", None):
+        return 3
     panel = getattr(project, "panel", None)
     if getattr(panel, "canvas", None) is not None or unrecognized_canvas(project) is not None:
         return 2

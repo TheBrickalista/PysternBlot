@@ -67,8 +67,10 @@ and added to the project as a single dual-channel blot.
 
 8-bit TIFFs from legacy scanners are accepted (grayscale, palette, or RGB mode).
 
-- **JPEG is not accepted** — lossy compression permanently alters pixel values
-  and is not suitable for quantitative figures.
+- **JPEG is not accepted as a blot source** — lossy compression permanently
+  alters pixel values and is not suitable for quantitative figures. A JPEG
+  photo of a gel can be kept as a
+  [lab-book attachment](guide/lab-book.md#lab-book-attachments).
 - A **warning dialog** appears on import and must be explicitly acknowledged
   before the blot is added to the project.
 - After import: an **8-bit badge** appears on the blot, the bit depth is recorded

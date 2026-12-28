@@ -25,17 +25,20 @@ overwritten.
 from __future__ import annotations
 
 import csv
+import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
+from .attachments import extension
 from .docx_table import Cell, write_docx_table
 from .jsonsafe import dumps_strict
 from .labbook import (
     AUTHOR_NOTE,
     CLOCK_NOTE,
     DuplicateKeyError,
+    attachment_file,
     current_entries,
     effective_gel_link,
     entry_sha256,
@@ -378,10 +381,26 @@ def link_text(project: Project, link) -> str:
                         link.channel_index if link.kind == "channel" else None)
 
 
+ATTACHMENT_MISSING = "file missing from workspace"
+_KIND_TEXT = {"photo": "Photo", "ponceau": "Ponceau", "protocol": "Protocol", "other": "Other"}
+
+
+def attachment_lines(project: Project, ref, workspace=None) -> list[str]:
+    """An attachment on the sheet: name, kind and type; SHA-256; links;
+    "file missing from workspace" when the workspace lacks it."""
+    links = "; ".join(link_text(project, link) for link in ref.links) or "none"
+    lines = [f"{ref.name} · {_KIND_TEXT.get(ref.kind, ref.kind)} · {ref.media_type}",
+             f"SHA-256: {ref.sha256}", f"Links: {links}"]
+    if workspace is not None and attachment_file(workspace, ref.sha256) is None:
+        lines.append(ATTACHMENT_MISSING)
+    return lines
+
+
 def sheet_blocks(project: Project, *, version: str, exported_utc: str, include_notes: bool,
-                 tz: tzinfo | None = None) -> list[Block]:
+                 tz: tzinfo | None = None, workspace=None) -> list[Block]:
     """The experiment sheet, block by block. Times: local, with the offset
-    (local_time_text); tz for tests."""
+    (local_time_text); tz for tests. workspace: to say which attachments
+    are missing from it (None: not checked)."""
     lb = project.lab_book
     blocks = [Block("title", "Experiment sheet"),
               Block("text", f"Project: {project.project.name or project.project.id}"),
@@ -421,6 +440,12 @@ def sheet_blocks(project: Project, *, version: str, exported_utc: str, include_n
             blocks.append(Block("text", f"{preset.kind.capitalize()}: {preset.name or preset.id}"))
             if preset.text:
                 blocks.append(Block("small", "    " + preset.text))
+    if lb.attachments:
+        blocks += [Block("gap"), Block("h2", "Attachments")]
+        for ref in lb.attachments:
+            lines = attachment_lines(project, ref, workspace)
+            blocks.append(Block("text", lines[0]))
+            blocks += [Block("small", "    " + line) for line in lines[1:]]
     if include_notes:
         blocks += [Block("page"), Block("h2", "Notes")]
         entries = current_entries(lb)
@@ -448,6 +473,7 @@ FMT_JSON = "lab_book_json"
 FMT_ENTRY = "lab_book_entry_md"
 FMT_ANTIBODIES = "lab_book_antibodies_csv"
 FMT_GEL = "lab_book_gel_csv"
+FMT_ATTACHMENT = "lab_book_attachment"
 
 
 def _usable(path: Path) -> bool:
@@ -526,7 +552,9 @@ def antibody_csv_rows(project: Project) -> list[list[Any]]:
 
 
 def write_lab_book_files(folder: str | Path, project: Project,
-                         written: list[tuple[Path, str]] | None = None) -> list[tuple[Path, str]]:
+                         written: list[tuple[Path, str]] | None = None, *,
+                         workspace=None,
+                         missing: list[str] | None = None) -> list[tuple[Path, str]]:
     """Write the lab book files into folder (created; it must be absent or
     empty: FileExistsError otherwise). Returns (path, format) per file, in
     the order written; `written`, when given, receives each one as soon as
@@ -568,4 +596,19 @@ def write_lab_book_files(folder: str | Path, project: Project,
         path = folder / "gels" / f"{name}.csv"
         write_csv(path, [header, *rows], exclusive=True)
         written.append((path, FMT_GEL))
+
+    # Attachments, byte for byte, named by their SHA-256; one missing from
+    # the workspace is skipped and named in `missing`.
+    if workspace is not None and lb.attachments:
+        (folder / "attachments").mkdir()
+        for ref in lb.attachments:
+            src = attachment_file(workspace, ref.sha256)
+            if src is None:
+                if missing is not None:
+                    missing.append(ref.name)
+                continue
+            path = folder / "attachments" / f"{ref.sha256}{extension(ref.media_type, ref.name)}"
+            with open(src, "rb") as fin, open(path, "xb") as fout:
+                shutil.copyfileobj(fin, fout)
+            written.append((path, FMT_ATTACHMENT))
     return written

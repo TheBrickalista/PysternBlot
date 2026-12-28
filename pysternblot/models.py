@@ -16,8 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_serializer
 #
 # A project is written at the lowest version that describes it
 # (migrations.required_format_version): format 2 only when it has a canvas,
-# so a project without one stays readable by a PysternBlot that knows 1.
-PROJECT_FORMAT_VERSION = 2
+# so a project without one stays readable by a PysternBlot that knows 1;
+# format 3 only when the lab book has attachments (files outside
+# project.json that an older PysternBlot would drop from archives).
+PROJECT_FORMAT_VERSION = 3
 
 
 class _Model(BaseModel):
@@ -576,14 +578,26 @@ class NotebookEntry(_Model):
     salt: str                        # 16 random bytes, hex; new per version
 
 
+JPEG_MEDIA_TYPE = "image/jpeg"
+
+
 class AttachmentRef(_Model):
-    """Reserved for the attachments PR: nothing writes one yet."""
+    """A lab-book attachment (photo, Ponceau, protocol, …): a file stored
+    byte for byte under assets/<sha256>/, referenced only from here, never
+    from Project.assets, and never a blot source (check_attachment_isolation).
+    lossy_jpeg: what image_utils.detect_lossy_jpeg found ("JPEG file", or a
+    TIFF with JPEG compression), None for other files."""
     sha256: str
     name: str
     media_type: str
     kind: Literal["photo", "ponceau", "protocol", "other"] = "other"
     added_utc: str
     links: list[EntryLink] = Field(default_factory=list)
+    lossy_jpeg: str | None = None
+
+    @property
+    def jpeg_coded(self) -> bool:
+        return self.media_type == JPEG_MEDIA_TYPE or bool(self.lossy_jpeg)
 
 
 class LabBook(_Model):
@@ -619,4 +633,51 @@ class Project(_Model):
     # (migrations.CanvasRepair), until it is logged (converted) or replaced
     # (unrecognised, kept on disk as it was).
     _canvas_repair: Any = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _attachments_are_never_blots(self):
+        check_attachment_isolation(self)
+        return self
+
+
+class AttachmentAsBlotError(ValueError):
+    """A blot, overlay or NIR channel uses a lab-book attachment's file."""
+
+
+def blot_asset_shas(project: Project) -> list[tuple[str, str]]:
+    """(sha256, where) for every image the canvas draws: each blot's
+    source and overlay, and each NIR channel's source."""
+    out = []
+    for blot in project.panel.blots:
+        out.append((blot.asset_sha256, f"blot {blot.id}"))
+        if blot.overlay_asset_sha256:
+            out.append((blot.overlay_asset_sha256, f"blot {blot.id} overlay"))
+        for ch in blot.channels:
+            out.append((ch.asset_sha256, f"blot {blot.id} channel {ch.channel_index}"))
+    return out
+
+
+def check_attachment_isolation(project: Project) -> None:
+    """Raise AttachmentAsBlotError if the canvas would draw an attachment:
+    a JPEG-coded attachment (a JPEG, or a TIFF with JPEG compression) is
+    never a blot, overlay or NIR source, even if the same bytes are also
+    registered in Project.assets; another attachment only when its file is
+    not also a registered source. Run on load (the validator), when a blot
+    is added and before every save."""
+    lab_book = project.lab_book
+    if lab_book is None or not lab_book.attachments:
+        return
+    by_sha = {a.sha256: a for a in lab_book.attachments}
+    for sha, where in blot_asset_shas(project):
+        ref = by_sha.get(sha)
+        if ref is None:
+            continue
+        if ref.jpeg_coded:
+            raise AttachmentAsBlotError(
+                f"{where} uses the attachment {ref.name!r}, a JPEG-coded file: JPEG is "
+                "never a blot source.")
+        if sha not in project.assets:
+            raise AttachmentAsBlotError(
+                f"{where} uses the attachment {ref.name!r}: an attachment is never a blot "
+                "source.")
 

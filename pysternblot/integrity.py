@@ -700,7 +700,7 @@ def build_integrity_report(
         ],
         # {"present": false} without a lab book. Notes appear only as
         # hashes: never their text or salt.
-        "lab_book": lab_book_report(project),
+        "lab_book": lab_book_report(project, workspace),
     }
 
     raw_canvas = unrecognized_canvas(project)
@@ -1236,6 +1236,18 @@ def _lab_book_html(lab_book: dict[str, Any]) -> str:
             ["Note", "Version", "Logged SHA-256", "Check"],
             [[m.get("entry_id"), m.get("version"), m.get("logged_sha256"), "missing"]
              for m in missing]))
+    attachments = lab_book.get("attachments") or []
+    if attachments:
+        out.append("<h3>Attachments</h3>")
+        out.append("<p>Files kept with the lab book (photos, Ponceau stains, protocols). "
+                   "They are never a blot source and are not part of the figure's data.</p>")
+        out.append(_lb_table(
+            ["Name", "Kind", "Type", "JPEG-coded", "Added (UTC)", "SHA-256", "Links",
+             "In workspace"],
+            [[a.get("name"), a.get("kind"), a.get("media_type"), a.get("lossy_jpeg"),
+              a.get("added_utc"), a.get("sha256"), _lb_links(a.get("links")),
+              {True: "yes", False: "missing", None: "not checked"}[a.get("present_in_workspace")]]
+             for a in attachments]))
     return "\n".join(out) + "\n"
 
 

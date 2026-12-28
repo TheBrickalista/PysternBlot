@@ -240,6 +240,6 @@ def test_jpeg_rejected_before_any_8bit_check(qapp, tmp_path, monkeypatch):
         d.accept()
 
     result, _ = _run_gate(lambda: _ImportHost()._check_jpeg_and_8bit(str(path)), dismiss)
-    assert len(shown) == 1 and "JPEG files are not accepted" in shown[0]
+    assert len(shown) == 1 and "JPEG is not accepted as a blot source" in shown[0]
     assert result is False
     assert calls == []

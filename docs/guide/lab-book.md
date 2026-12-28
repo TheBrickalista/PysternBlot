@@ -2,8 +2,8 @@
 
 The **Lab book** tab, after **Legend**, holds what the figure needs to be
 reproducible: how each gel was loaded, what each blot or NIR channel was
-probed and imaged with, the antibodies and methods behind it, and dated
-notes. It is the digital version of writing on
+probed and imaged with, the antibodies and methods behind it, dated
+notes, and attachments (gel photos, Ponceau stains, protocols). It is the digital version of writing on
 the film. It is not a full electronic lab notebook, and it never changes the
 figure.
 
@@ -255,6 +255,70 @@ nothing is repaired. Dates come from this computer's clock, so the record is
 tamper-evident, not tamper-proof. The integrity report lists each version's
 date, author and fingerprint, never the text.
 
+(lab-book-attachments)=
+## Attachments
+
+Attachments are files that document the experiment without being figure
+data: a phone photo of the gel or the membrane, a Ponceau stain, a protocol.
+They are kept with the lab book, and they are **never a blot source**: they
+never appear in the figure or on the Original Image tab, and dropping one on
+the Figure tab does nothing.
+
+**JPEG is not accepted as a blot source; add it to the Lab book as an
+attachment.** This is the only place a JPEG (or a TIFF whose pixels are
+JPEG-compressed) can go. Even if the same file were also registered as an
+image source, for example by editing `project.json`, a JPEG attachment is
+refused as a blot, NIR channel or overlay, and such a project is not opened.
+
+To add files, click **Add files…**:
+
+- Accepted: JPEG, PNG, TIFF (including JPEG-compressed TIFF) and PDF; the
+  type is read from the file's contents, not its name. HEIC photos are
+  refused ("HEIC is not supported; export the photo as JPEG or PNG."), as
+  is any other kind of file.
+- Files above 50 MB get a warning (they make archives and lab book file
+  exports larger); above 512 MiB, the largest file a `.pbarchive` can carry,
+  they are refused.
+- Choose a **Kind** (Photo, Ponceau, Protocol or Other) and, if you like,
+  **Links** to blots, NIR channels or gels. **Edit…** changes both later.
+- The same file cannot be attached twice.
+
+Files are stored **byte for byte**, under their SHA-256 in the workspace's
+`assets/` folder, exactly like image sources, and travel with the project in
+a `.pbarchive`, where their hash is checked on import.
+
+```{note}
+Nothing is removed from an attached file. If a photo records where it was
+taken (an EXIF GPS position, common for phone photos), the Add dialog says
+so: the position stays in the file and travels with archives and lab book
+file exports. To share a project without it, remove the position from the
+photo before adding it (most photo apps can).
+```
+
+**View** opens an image read-only, as stored: zoom in, zoom out, fit and the
+mouse wheel, with no crop, levels or rotation (a 16-bit TIFF is shown at its
+full range). **Open with system viewer** opens a copy in your usual app;
+PDFs always open this way. These copies are temporary and deleted when
+PysternBlot quits.
+
+**Unlink…** removes an attachment from the lab book after asking. The change
+is recorded in the log; the file stays in the workspace (stored files are
+never deleted), and it can be attached again later. An attachment whose file
+is not in the workspace (for example in a project copied without its
+`assets/` folder) is listed with "file missing from workspace".
+
+Every addition, change and unlinking is recorded in the project's log with
+the attachment's name, type, kind, links and SHA-256 (never the file's
+contents), and the integrity report lists each attachment with whether its
+file is in the workspace.
+
+```{important}
+A project with attachments is saved in project format 3, which PysternBlot
+1.5 and earlier refuse to open or import (they ask you to update). A project
+without attachments is saved exactly as before; unlinking every attachment
+makes it readable by those versions again.
+```
+
 (lab-book-exports)=
 ## Exports
 
@@ -273,7 +337,9 @@ every file it writes is recorded in the project's log with its SHA-256.
 - **Export Experiment Sheet…** writes one PDF (A4 portrait) to print or
   keep: per gel, its plan drawn as in the Gels page, the lane table, the
   blots and channels from that gel with their lanes and Methods data; then
-  blots without a gel and the method presets. **Include notes** (off by
+  blots without a gel and the method presets; then the attachments (name,
+  kind, type, SHA-256 and links; "file missing from workspace" for one not in
+  the workspace; files are listed, never reproduced). **Include notes** (off by
   default) adds the latest version of each note, with its experiment date,
   author (not verified) and when it was written. Times on the sheet are
   local, with their offset from UTC, for example "2026-12-18 16:40
@@ -282,8 +348,10 @@ every file it writes is recorded in the project's log with its SHA-256.
   keep or read without PysternBlot: `lab_book.json` (as stored in the
   project), one Markdown file per note version
   (`entries/<experiment date>_<note>_v<n>.md`, "undated" without a date;
-  header lines, then the text), `antibodies.csv`, and one CSV per gel
-  (`gels/<gel name>.csv`). The files go into a `notebook` folder inside the
+  header lines, then the text), `antibodies.csv`, one CSV per gel
+  (`gels/<gel name>.csv`), and each attachment byte for byte
+  (`attachments/<SHA-256>.<ext>`; one missing from the workspace is skipped
+  and named in the message). The files go into a `notebook` folder inside the
   folder you choose. If that already holds files, the export proposes a new
   folder, such as `notebook_2026-12-18_1640`: two exports are never mixed,
   and nothing is deleted or overwritten. Importing these files is not
@@ -293,7 +361,8 @@ every file it writes is recorded in the project's log with its SHA-256.
 
 When the project is open read-only (for example while another PysternBlot
 edits it), the fields cannot be changed and no note can be added, corrected
-or withdrawn; **History** still works. If an edit could not be saved, for
+or withdrawn, and no attachment can be added, edited or unlinked;
+**History**, **View** and **Open with system viewer** still work. If an edit could not be saved, for
 example because another window took over the project while you were typing,
 the change is not kept: the tab shows only what is saved in the project. The
 field keeps your text with an amber outline (**Not saved: the project is

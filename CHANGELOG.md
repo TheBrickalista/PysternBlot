@@ -97,6 +97,27 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   or overwritten (a new `notebook_<date>_<time>` folder is proposed). Every
   file is recorded in the log with its SHA-256, then the project is saved;
   refused read-only.
+- **Lab book → Attachments**: gel and membrane photos, Ponceau stains and
+  protocols (JPEG, PNG, TIFF including JPEG-compressed TIFF, and PDF), each
+  with a kind (photo, Ponceau, protocol, other) and links to blots, NIR
+  channels or gels. Files are stored byte for byte under their SHA-256, like
+  image sources, and travel in `.pbarchive` files, where their hash is
+  checked on import. They are never a blot source: JPEG photos can be kept
+  here and nowhere else. Images open in a read-only viewer (zoom only); PDFs
+  in the system viewer, from a temporary copy deleted at quit. HEIC is
+  refused ("HEIC is not supported; export the photo as JPEG or PNG."), files
+  above 50 MB get a warning and files above 512 MiB are refused. A photo's
+  EXIF GPS position is kept, and the Add dialog says so. Adding, editing and
+  unlinking are logged (the reference's values, never the file); an unlinked
+  file stays in the workspace. Refused read-only.
+- **Documentation appendix** in the Blot transparency PDF (off by default,
+  also in the journal exports, only when ticked): one page per lab-book
+  attachment linked to the figure's rows, marked "Not part of the figure's
+  data", images decoded from the stored file with no further compression.
+  The experiment sheet lists the attachments, and **Export Lab Book Files…**
+  adds them byte for byte under `attachments/`.
+- **Pyblication plugin**: lab-book attachments are listed as sidecars
+  (`attachments/<sha256>/original.<ext>`).
 - **Lab book → Notes**: dated notes linked to a blot, NIR channel or gel.
   Notes are append-only: **Correct…** adds a new version ("v2, corrects v1"),
   **Withdraw…** adds one with no text, and **History** shows every version.
@@ -138,6 +159,16 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   Per figure row, `lab_book.figure_rows` gives the gel link in effect
   (`inherited` when a NIR channel uses its blot's), and each gel link's
   `compared_rows` gives the legend row each category is compared with.
+- **Project format 3**, written only when the lab book has attachments; a
+  project without them is saved exactly as before. PysternBlot 1.5 and
+  earlier refuse to open or import a format 3 project (they ask for an
+  update). The integrity report's `lab_book.attachments` lists each
+  attachment (`sha256`, `name`, `media_type`, `kind`, `links`,
+  `present_in_workspace`; `null` when no workspace was checked).
+- The JPEG refusal at blot import now reads "JPEG is not accepted as a blot
+  source; add it to the Lab book as an attachment." A JPEG-coded attachment
+  is refused as a blot, NIR channel or overlay source even if the same file
+  is also registered as one in an edited `project.json`.
 - Renumbering duplicate NIR channel numbers (offered when such a project is
   opened) now also moves the channels' lab-book records to the new numbers,
   recorded as one more log entry. A record on a shared number follows the

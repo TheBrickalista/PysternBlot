@@ -65,7 +65,7 @@ from ..journal_instructions import (
     size_note,
 )
 from ..journal_source_data import load_catalog
-from ..labbook import DuplicateKeyError, effective_gel_link
+from ..labbook import DuplicateKeyError, attachments_for, effective_gel_link
 from ..loading_order import FIGURE_LEGEND, on_pages_value, row_line
 from ..transparency import (
     capture_line,
@@ -1416,12 +1416,15 @@ class _ExportMixin:
         # The lane-label choice only when a figure row is linked to a gel;
         # otherwise the dialog is called as in 1.5.0.
         linked = self._figure_rows_linked()
+        offer_appendix = self._figure_rows_have_attachments()
         dialog = BlotTransparencyDialog(self, self.current_project.panel.figure_reference or "",
-                                        **({"lane_labels": True} if linked else {}))
+                                        **({"lane_labels": True} if linked else {}),
+                                        **({"appendix": True} if offer_appendix else {}))
         if dialog.exec() != QDialog.Accepted:
             return
         figure_reference, folder, include_sources = dialog.values()
         loading_order = dialog.loading_order() if linked else FIGURE_LEGEND
+        appendix = dialog.documentation_appendix() if offer_appendix else False
         if not folder or not Path(folder).is_dir():
             QMessageBox.information(self, "Blot transparency", f"Not a folder:\n{folder}")
             return
@@ -1447,7 +1450,16 @@ class _ExportMixin:
                 return
 
         self._run_blot_transparency_export(figure_reference, folder, include_sources,
-                                           loading_order=loading_order)
+                                           loading_order=loading_order,
+                                           documentation_appendix=appendix)
+
+    def _figure_rows_have_attachments(self) -> bool:
+        """Whether lab-book attachments are linked to the figure's rows: the
+        export dialogs then offer the documentation appendix (off by
+        default)."""
+        project = self.current_project
+        return any(attachments_for(project, blot.id, ch.channel_index if ch is not None else None)
+                   for blot, ch in _render_rows(project))
 
     def _figure_rows_linked(self) -> bool:
         """Whether a figure row has a gel link (its own or its blot's): the
@@ -1468,6 +1480,7 @@ class _ExportMixin:
                                       base: str | None = None,
                                       error_title: str = "Blot transparency export error",
                                       loading_order: str = FIGURE_LEGEND,
+                                      documentation_appendix: bool = False,
                                       ) -> dict | None:
         """Figure reference (logged if changed), then the integrity report
         (JSON + HTML), then the PDF citing the JSON's SHA-256, then the
@@ -1477,8 +1490,11 @@ class _ExportMixin:
         "html_sha256", "pages", "report", "exported_utc", "loading_order"}, or None
         after saying why it stopped. loading_order: the lane-label choice
         (loading_order.CHOICES), on the pages and in each file's log entry
-        ("lane_labels"). announce=False: no message when it succeeds (the journal
-        export says what it wrote once, at its end); `base` names the files
+        ("lane_labels"). documentation_appendix: add the lab-book attachments
+        linked to the figure's rows after the row pages (logged as
+        "documentation_appendix": true; the key is absent otherwise).
+        announce=False: no message when it succeeds (the journal export
+        says what it wrote once, at its end); `base` names the files
         (see _blot_transparency_paths)."""
         project = self.current_project
         pid = project.project.id
@@ -1494,6 +1510,8 @@ class _ExportMixin:
             write_integrity_json(report, paths["json"])
             write_integrity_html(report, paths["html"])
             lane_labels = {"lane_labels": loading_order}
+            if documentation_appendix:
+                lane_labels["documentation_appendix"] = True
             json_sha = self._log_export(str(paths["json"]), fmt="integrity_report_json",
                                         field="blot_transparency_report", target_id=pid,
                                         extra=lane_labels)
@@ -1507,6 +1525,7 @@ class _ExportMixin:
                 paths["pdf"], project=project, workspace=self.workspace, report=report,
                 report_json_name=paths["json"].name, report_json_sha256=json_sha,
                 exported_utc=exported_utc, loading_order=loading_order,
+                documentation_appendix=documentation_appendix,
             )
             pdf_sha = self._log_export(str(paths["pdf"]), fmt="blot_transparency_pdf",
                                        field="blot_transparency_pdf", target_id=pid,
@@ -1562,13 +1581,16 @@ class _ExportMixin:
             return
 
         linked = self._figure_rows_linked()
+        offer_appendix = self._figure_rows_have_attachments()
         dialog = BlotTransparencyDialog(
             self, self.current_project.panel.figure_reference or "", profile=profile,
-            **({"lane_labels": True} if linked else {}))
+            **({"lane_labels": True} if linked else {}),
+            **({"appendix": True} if offer_appendix else {}))
         if dialog.exec() != QDialog.Accepted:
             return
         figure_reference, folder, include_sources = dialog.values()
         loading_order = dialog.loading_order() if linked else FIGURE_LEGEND
+        appendix = dialog.documentation_appendix() if offer_appendix else False
         final_name = dialog.final_name()
         include_sources = include_sources or profile.requires_sources
         if not folder or not Path(folder).is_dir():
@@ -1621,12 +1643,14 @@ class _ExportMixin:
 
         self._run_original_data_export(profile, figure_reference, final_name, folder,
                                        include_sources, base, panel_dir=panel_dir,
-                                       loading_order=loading_order)
+                                       loading_order=loading_order,
+                                       documentation_appendix=appendix)
 
     def _run_original_data_export(self, profile, figure_reference: str,
                                   final_name: str | None, folder, include_sources: bool,
                                   base: str, panel_dir: Path | None = None,
-                                  loading_order: str = FIGURE_LEGEND) -> dict | None:
+                                  loading_order: str = FIGURE_LEGEND,
+                                  documentation_appendix: bool = False) -> dict | None:
         """The transparency export (no message of its own), then the row
         pages and the instructions, each file logged; then a save and one
         message. With panel_dir (a journal that wants one subfolder per
@@ -1636,7 +1660,8 @@ class _ExportMixin:
         error_title = "Original data export error"
         done = self._run_blot_transparency_export(
             figure_reference, folder, include_sources and panel_dir is None,
-            announce=False, base=base, error_title=error_title, loading_order=loading_order)
+            announce=False, base=base, error_title=error_title, loading_order=loading_order,
+            documentation_appendix=documentation_appendix)
         if done is None:
             return None
         project = self.current_project

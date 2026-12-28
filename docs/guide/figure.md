@@ -170,6 +170,22 @@ embedded at full resolution without compression loss.
 Blots and channels excluded from the final figure get no page. Files that
 already exist in the folder are replaced only after you confirm.
 
+(documentation-appendix)=
+#### Documentation appendix
+
+When [lab-book attachments](lab-book.md#lab-book-attachments) are linked to
+the figure's rows (to a row's blot or NIR channel, or to the gel that row is
+linked to), the export dialog offers **Include documentation appendix**,
+off by default. When ticked, the PDF ends with one page per such attachment,
+headed "Documentation appendix" and marked "Not part of the figure's data":
+its name, kind, type, SHA-256 and the figure rows it is linked to, then the
+image, decoded from the stored file with no further compression. A PDF
+attachment is named and identified by its SHA-256, not reproduced; one whose
+file is missing from the workspace is listed with "file missing from
+workspace". The cover page says which pages hold the appendix. The journal
+exports offer the same box, also off by default; the appendix then goes in
+the combined Blot transparency PDF only, never in the per-row pages.
+
 (lane-labels-on-the-pages)=
 #### Lane labels on the pages
 

@@ -126,13 +126,14 @@ class _Sheet:
 
 def write_experiment_sheet_pdf(path: str | Path, project: Project, *, version: str,
                                exported_utc: str, include_notes: bool = False,
-                               tz: tzinfo | None = None) -> int:
+                               tz: tzinfo | None = None, workspace=None) -> int:
     """Write the sheet; return its page count. OSError if the file cannot
     be written; ValueError without a lab book."""
     if project.lab_book is None:
         raise ValueError("This project has no lab book.")
     blocks: list[Block] = sheet_blocks(project, version=version, exported_utc=exported_utc,
-                                       include_notes=include_notes, tz=tz)
+                                       include_notes=include_notes, tz=tz,
+                                       workspace=workspace)
     writer = QPdfWriter(str(path))
     writer.setPageSize(QPageSize(QPageSize.A4))
     writer.setPageOrientation(QPageLayout.Portrait)

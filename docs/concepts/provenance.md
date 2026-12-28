@@ -121,9 +121,11 @@ support quantification.
 - **8-bit** sources (often from legacy scanners) are accepted, but flagged: an
   8-bit badge appears on the blot, the bit depth is recorded in the integrity
   report, and a warning fires at export so the limitation can be disclosed.
-- **JPEG is refused** outright — lossy compression permanently alters pixel
-  values and is incompatible with quantitative work. This includes a TIFF
-  whose pixels are JPEG-compressed inside the TIFF container.
+- **JPEG is refused as a blot source** — lossy compression permanently
+  alters pixel values and is incompatible with quantitative work. This
+  includes a TIFF whose pixels are JPEG-compressed inside the TIFF container.
+  Such files are accepted only as lab-book attachments, which never reach the
+  figure (see [below](#lab-book-attachments-provenance)).
 
 A JPEG-coded source can still be present in a project created before JPEG was
 refused (1.0.0–1.0.2), or in one imported from a `.pbarchive`. The integrity
@@ -228,6 +230,24 @@ and its SHA-256, never its text. It also checks every version
   written (edited outside PysternBlot).
 - **`unlogged`**: no log entry records the version.
 - **`missing`**: the log records a version that the lab book no longer holds.
+
+(lab-book-attachments-provenance)=
+### Attachments
+
+Lab-book attachments (photos, Ponceau stains, protocols) are stored like image
+sources, byte for byte under `assets/<sha256>/original.<ext>`, but referenced
+only from `lab_book.attachments`, never from `assets`: they are not figure
+data, and a JPEG-coded attachment can never be used as a blot, NIR channel or
+overlay source, even if the same bytes are also registered as one
+(`models.check_attachment_isolation`, run on load, on import and before
+every save). Adding, changing and unlinking one is logged
+(`lab_book_attachment_added`, `_changed`, `_unlinked`) with the reference's
+values (SHA-256, name, media type, kind, links), never the file's bytes; an
+unlinked file stays in `assets/`. The report's `lab_book.attachments` lists
+each one with `sha256`, `name`, `media_type`, `kind`, `added_utc`,
+`lossy_jpeg`, `links` and `present_in_workspace` (`true` or `false`; `null`
+when the report is built without a workspace, so it was not checked).
+EXIF data, a GPS position included, is kept as it is.
 
 **Dates come from the computer's clock; this is tamper-evident, not
 tamper-proof.** `created_utc` and the log's timestamps are whatever the
